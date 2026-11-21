@@ -30,6 +30,14 @@ pub mod mmu;
 pub mod timer;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod irq;
+
+/// virt 平台：ARM GICv2 中断控制器
+#[cfg(feature = "board_virt")]
+pub mod gic;
+
+/// virt 平台：ARM generic timer
+#[cfg(feature = "board_virt")]
+pub mod gtimer;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod exception;
 #[cfg(not(target_arch = "aarch64"))]
@@ -122,15 +130,23 @@ pub extern "C" fn kernel_main() -> ! {
     klog!("[boot] MMU enabled by start64 (VMSAv8-64, 1GB block)");
 
     // ---- Phase 2：中断控制器与系统定时器 ----
-    // virt 平台：中断控制器为 GIC（未适配），先以轮询模式运行，跳过 BCM 中断控制器。
+    // raspi：BCM2836 双控制器 + BCM2835 系统定时器
     #[cfg(all(not(target_arch = "aarch64"), not(feature = "board_virt")))]
     irq::init();
     #[cfg(all(not(target_arch = "aarch64"), not(feature = "board_virt")))]
     timer::init();
     #[cfg(all(not(target_arch = "aarch64"), not(feature = "board_virt")))]
     klog!("[boot] interrupt controller + system timer ready");
-    #[cfg(feature = "board_virt")]
-    klog!("[boot] GIC interrupt controller pending (polling mode)");
+
+    // virt：GICv2 + ARM generic timer（PPI 30），并打开 CPU 中断
+    #[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
+    {
+        irq::init();
+        timer::init();
+        unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) };
+        klog!("[boot] GICv2 + generic timer ready, IRQ enabled");
+    }
+
 
     // ---- 板载自检 ----
     selftest::run_all();
@@ -157,8 +173,19 @@ pub extern "C" fn kernel_main() -> ! {
     }
     #[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
     {
-        klog!("[virt] headless idle loop (GIC/virtio/framebuffer pending)");
+        klog!("[virt] headless idle loop, tick heartbeat every 1s");
+        let mut last = 0u64;
         loop {
+            let t = timer::ticks();
+            if t >= last + 100 {
+                last = t;
+                klog!(
+                    "[virt] heartbeat: {} ticks / {} ms, uptime {} us",
+                    t,
+                    t * timer::TICK_INTERVAL_US / 1000,
+                    timer::time_us()
+                );
+            }
             unsafe { core::arch::asm!("wfe") };
         }
     }
