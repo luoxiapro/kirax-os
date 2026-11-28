@@ -40,7 +40,7 @@ sudo dd if=build/kirax-os.img of=/dev/sdX bs=4M conv=fsync
 # 树莓派模拟（已验证）
 ./qemu/run-raspi.sh
 
-# QEMU ARM virt（PC 虚拟机通用平台；地址表已切，GIC/virtio 驱动适配中）
+# QEMU ARM virt（PC 虚拟机通用平台；GICv2 + generic timer + virtio-blk 已适配，图形输出待做）
 cargo build --manifest-path kernel/Cargo.toml --target thumbv7a-none-eabi --release --features board_virt
 ./qemu/run-virt.sh
 ```
@@ -118,6 +118,12 @@ kirax-os/
 - **Pi3 AArch64**：新增 `make pi3-aarch64` → `build/pi3-aarch64/kernel8.img`（用 rust-lld/llvm-objcopy；AArch64 启动代码由 `kernel/src/start64.rs` 的 `global_asm!` 内嵌进 `libkirax_kernel.a`，**不依赖** `boot/start64.S`——后者是等价冗余副本，链接会与库内 `_start`/`mmu_init_64`/`_vectors`/`_page_l1` 重复定义）。
 - **APK 兼容器**（`apps/apkcompat/`）：ZIP 容器 + AndroidManifest 二进制 XML 解析真实可运行，**host 单测 6/6 PASS**，已打包 `apkcompat.kir` 并自验证。DEX 解释器 / Binder 抽象 / ART 对象模型列入路线图。
 - 阶段三~五：驱动、玻璃桌面、.kir 生态代码骨架与文档就绪，真机验证待做。
+- **virt 平台 2.x 进展**：
+  - GICv2 中断控制器（`kernel/src/gic.rs`，分发器 + CPU 接口，ack/eoi 循环）；
+  - ARM generic timer CNTP（`kernel/src/gtimer.rs`，CP15 访问，PPI 30，100Hz 节拍喂调度器）；
+  - virtio-mmio 块设备（`kernel/src/virtio_blk.rs`，split virtqueue 单队列、轮询完成，实现 `fat32::BlockDevice`，与 raspi EMMC 同一 trait，FAT32/`kir` 不感知后端）。
+  - 两板 `thumbv7a-none-eabi` 均 0 error；静态反汇编核对 virt elf 含 GIC 基址 0x08001000、timer `cr14` 指令、virtio 基址 0x08020000，raspi elf 均已裁掉。
+  - **待做**：virt 帧缓冲图形输出（候选 PL111 扫描控制器或 virtio-gpu ramfb），需在可运行 QEMU 的环境上边调边验；当前 virt 为 headless 串口心跳。
 - 阶段六（KiraX Studio）：**三平台真产物已交付**——Windows `KiraXStudio.exe`（AS 风格 IDE：项目树/编辑器 tab/行号/输出窗/状态栏）、NSIS 安装器（含 WebView2Loader.dll）、Android APK（arm64-v8a/armeabi-v7a/x86_64 三 ABI，JNI 入口已修复）。构建命令与产物见 `kirax-studio/README.md`。
 
 ## 真机烧录
