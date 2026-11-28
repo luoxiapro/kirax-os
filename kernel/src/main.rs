@@ -58,6 +58,9 @@ pub mod window;
 pub mod desktop;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod sd;
+/// virt 平台：virtio-mmio 块设备
+#[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
+pub mod virtio_blk;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod usb;
 #[cfg(not(target_arch = "aarch64"))]
@@ -173,6 +176,10 @@ pub extern "C" fn kernel_main() -> ! {
     }
     #[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
     {
+        // virtio-mmio 块设备（QEMU -device virtio-blk-device）
+        if virtio_blk::init().is_err() {
+            klog!("[virt] virtio-blk 不可用（QEMU 未挂 virtio-blk 磁盘）");
+        }
         klog!("[virt] headless idle loop, tick heartbeat every 1s");
         let mut last = 0u64;
         loop {
