@@ -46,7 +46,7 @@ pub fn poll_events(buf: *mut InputEvent, max: usize) -> usize {
 /// 设置玻璃模式（0=Full 1=Lite 2=Performance）
 pub fn set_glass_mode(mode: GlassMode) {
     GLASS_MODE.store(mode as u8, core::sync::atomic::Ordering::Release);
-    klog!("[wm] 玻璃模式切换 -> {:?}", mode);
+    klog!("[wm] 玻璃模式切换 -> {}", mode as u8);
 }
 
 /// 当前玻璃模式

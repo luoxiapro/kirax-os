@@ -99,27 +99,122 @@ pub fn soc_name() -> &'static str {
 }
 pub const BUILD_TAG: &str = env!("CARGO_PKG_VERSION");
 
+extern "C" {
+    static __stack_top_core0: u8;
+}
+
+/// 为 IRQ / ABT / UND / FIQ 四个异常模式分别建立 banked SP。
+///
+/// 每个模式在自己的栈区里占 1KB，从 core0 的 SVC 栈顶部向下切分。
+fn init_exception_stacks(svc_top: u32) {
+    // CPSR 模式位
+    const M_SVC: u32 = 0x13;
+    const MODES: [(u32, u32); 4] = [
+        (0x12, 0x1000), // IRQ
+        (0x17, 0x2000), // ABT
+        (0x1B, 0x3000), // UND
+        (0x11, 0x4000), // FIQ
+    ];
+    let mut i = 0usize;
+    while i < MODES.len() {
+        let (mode, off) = MODES[i];
+        let sp = svc_top - off;
+        unsafe {
+            core::arch::asm!(
+                "msr cpsr_c, {m}",
+                "mov sp, {t}",
+                "msr cpsr_c, {s}",
+                m = in(reg) mode,
+                t = in(reg) sp,
+                s = in(reg) M_SVC,
+                options(nostack, nomem)
+            );
+        }
+        i += 1;
+    }
+}
+
 /// 主核入口（由 start.S 跳转）
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
+    // ---- Phase 0：异常一律在 ARM 状态进入 ----
+    // 向量表由 boot/start.S 以 ARM 指令汇编，而内核主体是 Thumb 代码。
+    // 若不清 SCTLR.TE，异常会在 Thumb 状态下进入向量表，把 ARM 编码的
+    // `b handler` 当成 Thumb 指令解码，随即再次异常，形成"向量表自锁"，
+    // 表现为静默重启 / 死机且没有任何故障输出。
+    unsafe {
+        let mut sctlr: u32;
+        core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) sctlr);
+        if sctlr & (1 << 30) == 0 {
+            sctlr |= 1 << 30;
+            core::arch::asm!("mcr p15, 0, {}, c1, c0, 0", "dsb", "isb", in(reg) sctlr);
+        }
+    }
+    // 探针：读回 SCTLR，确认 TE 生效（纯 putc 打十六进制，不经格式化器）
+    {
+        let mut v: u32;
+        unsafe { core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", "dsb", "isb", out(reg) v) };
+        let mut c = console::CONSOLE.lock();
+        c.puts("[p0] SCTLR=");
+        let mut sh = 28i32;
+        while sh >= 0 {
+            let d = ((v >> (sh as u32)) & 0xF) as u8;
+            c.putc(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+            sh -= 4;
+        }
+        c.puts("\n");
+        drop(c);
+    }
+    // ---- Phase 0：为异常模式建立 banked SP ----
+    // ARM 异常入口用 srsdb 把现场保存到"当前模式"的 SP。IRQ/ABT/UND/FIQ
+    // 的 banked SP 默认是 0，一旦发生异常就会写到 0xFFFFFFFx 造成二次故障，
+    // 表现为"启动后静默重启、任何故障信息都看不到"。
+    {
+        let top = unsafe { &__stack_top_core0 as *const u8 as u32 };
+        init_exception_stacks(top);
+    }
     // ---- Phase 1：点亮串口（console 按 SoC 运行时选择驱动） ----
     let mut console = console::CONSOLE.lock();
     console.init();
-    // 早期启动一律走裸 puts（不经过 core::fmt），保证定位输出绝对可靠
+    // 早期启动一律走裸 puts（不经过格式化器），保证定位输出绝对可靠
     console.puts("\n====");
     console.puts(" KiraX OS boot ====\n");
     console.puts("[mark] phase1 console ready\n");
     drop(console);
+    // 探针 0：先确认串口能否连续输出 40 行（纯比较，无除法）
     {
-        // 实验：完全绕开 core::fmt，纯裸 puts 推进引导阶段
         let mut c = console::CONSOLE.lock();
-        c.puts("[mark] A done\n");
+        let mut i = 0u32;
+        while i < 40 {
+            c.puts("[L]\n");
+            i += 1;
+        }
+        c.puts("[x0] 40 lines done\n");
         drop(c);
     }
+    // 探针 1：再确认 u64 除法路径（自带格式化器的数字输出依赖它）
     {
+        let vbar: u32;
+        unsafe { core::arch::asm!("mrc p15, 0, {}, c12, c0, 0", out(reg) vbar) };
         let mut c = console::CONSOLE.lock();
-        c.puts("[mark] B done\n");
+        c.puts("[x1] VBAR=");
+        // 先验证 putc 直出（不经任何格式化）
+        c.putc(b'1');
+        c.putc(b'2');
+        c.putc(b'3');
+        c.putc(b'4');
+        c.puts("<putc ok>\n");
+        c.puts("[x1a] decimal 7 = ");
+        console::put_dec(&c, 7);
+        c.puts("<put_dec ok>\n");
+        c.puts("[x1b] hex vbar = ");
+        console::put_u64(&c, vbar as u64, 16, false, true, false, 0);
+        c.puts("<put_u64 ok>\n");
+        c.puts("[x2] put_u64 survived\n");
+        drop(c);
     }
+    klog!(" KiraX OS v{} ({})", OS_VERSION, BUILD_TAG);
+    klog!(" {} | {}", ARCH, soc_name());
     #[cfg(not(target_arch = "aarch64"))]
     {
         let mut c = console::CONSOLE.lock();
@@ -228,12 +323,25 @@ pub extern "C" fn kernel_secondary_main(core_id: u32) -> ! {
 }
 
 /// 内核 panic 处理器：串口打印后挂死
+///
+/// 不经过 core::fmt（`{}` + PanicInfo 的 Display 实现正是静默自锁的来源），
+/// 只输出 panic 位置文件/行号与原始消息指针是否可见，保证一定能看到。
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     let mut c = console::CONSOLE.lock();
-    let _ = write!(c, "\n[KERNEL PANIC] ");
-    let _ = write!(c, "{}", info);
-    let _ = write!(c, "\n[KiraXOS] system halted\n");
+    c.init();
+    c.puts("\n[KERNEL PANIC] at ");
+    if let Some(loc) = info.location() {
+        c.puts(loc.file());
+        c.puts(":");
+        console::put_dec(&c, loc.line() as u64);
+        c.puts(":");
+        console::put_dec(&c, loc.column() as u64);
+    } else {
+        c.puts("unknown location");
+    }
+    c.puts("\n[KiraXOS] system halted\n");
+    drop(c);
     loop {
         unsafe { core::arch::asm!("wfi") };
     }

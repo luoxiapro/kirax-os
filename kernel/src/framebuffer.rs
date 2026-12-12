@@ -93,7 +93,8 @@ pub fn init(w: u32, h: u32) -> Result<(), &'static str> {
     let base = (addr & !0xF_FFFF) as usize;
     crate::mmu::map_section(base, base, crate::mmu::SECT_DEVICE);
 
-    klog!("[fb] framebuffer {w}x{h} bpp={DEFAULT_BPP} addr={:#010x} pitch={pitch} mapped={:#010x}", addr, base);
+    klog!("[fb] framebuffer {}x{} bpp={} addr={:#010x} pitch={} mapped={:#010x}",
+        w, h, DEFAULT_BPP, addr, pitch, base);
     Ok(())
 }
 

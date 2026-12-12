@@ -108,6 +108,18 @@ _vectors:
     ldr r0, =_vectors
     mcr p15, 0, r0, c12, c0, 0          // VBAR
 
+    // 为各异常模式建立 banked SP。异常入口的 srsdb sp! 用的是"当前模式"
+    // 的 SP，banked SP 若为 0 会写到 0xFFFFFFFx 直接二次故障（静默重启）。
+    cps #0x12                           // IRQ
+    ldr sp, =__stack_irq_top
+    cps #0x17                           // ABT
+    ldr sp, =__stack_abt_top
+    cps #0x1B                           // UND
+    ldr sp, =__stack_und_top
+    cps #0x11                           // FIQ
+    ldr sp, =__stack_fiq_top
+    cps #0x13                           // 回到 SVC
+
     // 设置主核 SVC 栈（链接脚本定义）
     ldr sp, =__stack_top_core0
 
