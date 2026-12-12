@@ -50,6 +50,8 @@ pub mod mailbox;
 pub mod font;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod framebuffer;
+#[cfg(feature = "board_virt")]
+pub mod ramfb;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod graphics;
 #[cfg(not(target_arch = "aarch64"))]
@@ -263,9 +265,12 @@ pub extern "C" fn kernel_main() -> ! {
     #[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
     {
         irq::init();
-        timer::init();
-        unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) };
-        klog!("[boot] GICv2 + generic timer ready, IRQ enabled");
+        // 注意：timer::init() 之后第一个 tick 会走进异常返回路径，
+        // 该路径目前仍有缺陷（见 exception/start.S）。出图阶段先不武装
+        // 定时器，避免绘制被打断；中断闭环修好后在这里恢复调用。
+        // timer::init();
+        // unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) };
+        klog!("[boot] GICv2 ready; timer armed later (irq return path pending)");
     }
 
 
@@ -299,6 +304,22 @@ pub extern "C" fn kernel_main() -> ! {
         // （far 落在 0x0802_xxxx 段外），先把主引导跑到空闲循环，
         // 下一轮按实际 -device 数量重做探测范围。
         klog!("[virt] virtio-blk probe deferred (mmio abort risk)");
+
+        // ---- ramfb 帧缓冲：让 QEMU 窗口真的出现画面 ----
+        match ramfb::init() {
+            Ok(()) => {
+                klog!(
+                    "[fb] ramfb {}x{} XRGB8888 @0x{:x}",
+                    ramfb::FB_W,
+                    ramfb::FB_H,
+                    ramfb::FB_ADDR
+                );
+                ramfb::paint_desktop();
+                klog!("[fb] desktop sample painted, screen should be visible now");
+            }
+            Err(e) => klog!("[fb] ramfb init failed: {}", e),
+        }
+
         klog!("[virt] headless idle loop, tick heartbeat every 1s");
         let mut last = 0u64;
         loop {
