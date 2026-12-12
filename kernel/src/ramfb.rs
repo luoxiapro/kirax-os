@@ -38,7 +38,7 @@ const FW_CFG_FILE_DIR: u16 = 0x0019;
 const DIR_ENTRY_SIZE: usize = 64;
 
 /// 显存物理地址：放在 1 GB RAM 的高端，避开内核与堆
-pub const FB_ADDR: usize = 0x7E00_0000;
+pub const FB_ADDR: usize = 0x5000_0000;
 pub const FB_W: u32 = 1024;
 pub const FB_H: u32 = 768;
 pub const FB_STRIDE: u32 = FB_W * 4;
@@ -181,7 +181,8 @@ pub fn init() -> Result<(), &'static str> {
     // 3. 组装 28 字节配置结构（字段全部 big-endian）
     let mut cfg = [0u8; 28];
     cfg[0..8].copy_from_slice(&(FB_ADDR as u64).to_be_bytes());
-    cfg[8..12].copy_from_slice(b"XR24"); // DRM_FORMAT_XRGB8888
+    // fourcc 是数值 0x34325258（fourcc_code('X','R','2','4')），字段按大端存
+    cfg[8..12].copy_from_slice(&0x3432_5258u32.to_be_bytes());
     cfg[12..16].copy_from_slice(&0u32.to_be_bytes()); // flags
     cfg[16..20].copy_from_slice(&FB_W.to_be_bytes());
     cfg[20..24].copy_from_slice(&FB_H.to_be_bytes());
