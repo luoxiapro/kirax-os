@@ -27,8 +27,12 @@ fn heap_start() -> usize {
     kirax_core::align_up(end, PAGE_SIZE)
 }
 
-/// 堆结束：0x3C00_0000（VideoCore 保留区之下）
+/// 堆结束：raspi 取 0x3C00_0000（VideoCore 保留区之下）；
+/// virt 的 RAM 从 0x4000_0000 开始、上限 0x8000_0000，取 0x7F00_0000。
+#[cfg(not(feature = "board_virt"))]
 const HEAP_END: usize = 0x3C00_0000;
+#[cfg(feature = "board_virt")]
+const HEAP_END: usize = 0x7F00_0000;
 
 /// 全局伙伴分配器实例
 static ALLOCATOR: SpinLock<BuddyAllocator> = SpinLock::new(BuddyAllocator::new());

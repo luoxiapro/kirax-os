@@ -295,9 +295,10 @@ pub extern "C" fn kernel_main() -> ! {
     #[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
     {
         // virtio-mmio 块设备（QEMU -device virtio-blk-device）
-        if virtio_blk::init().is_err() {
-            klog!("[virt] virtio-blk 不可用（QEMU 未挂 virtio-blk 磁盘）");
-        }
+        // 暂缓 virtio 探测：virt 上无设备时读 MMIO 窗口会外部中止
+        // （far 落在 0x0802_xxxx 段外），先把主引导跑到空闲循环，
+        // 下一轮按实际 -device 数量重做探测范围。
+        klog!("[virt] virtio-blk probe deferred (mmio abort risk)");
         klog!("[virt] headless idle loop, tick heartbeat every 1s");
         let mut last = 0u64;
         loop {

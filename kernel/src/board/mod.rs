@@ -46,10 +46,10 @@ pub mod virt {
     pub const PL011_BASE: usize = 0x0900_0000;
     /// virt PL011 固定 24 MHz。
     pub const PL011_CLOCK_HZ: u32 = 24_000_000;
-    /// GIC 分发器。
-    pub const GIC_DIST_BASE: usize = PERIPHERAL_BASE + 0x10_0000;
-    /// GIC CPU 接口。
-    pub const GIC_CPU_BASE: usize = PERIPHERAL_BASE + 0x10_1000;
+    /// GIC 分发器（virt 固定 0x0800_1000，不是 raspi 那种 base+0x10_0000）。
+    pub const GIC_DIST_BASE: usize = 0x0800_1000;
+    /// GIC CPU 接口（紧跟分发器，0x0800_2000）。
+    pub const GIC_CPU_BASE: usize = 0x0800_2000;
     /// virtio-mmio 块设备起点。
     pub const VIRTIO_MMIO_BASE: usize = PERIPHERAL_BASE + 0x02_0000;
 }
