@@ -145,8 +145,11 @@ pub extern "C" fn kernel_main() -> ! {
     unsafe {
         let mut sctlr: u32;
         core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) sctlr);
-        if sctlr & (1 << 30) == 0 {
-            sctlr |= 1 << 30;
+        // SCTLR.TE：0 = 异常在 ARM 状态进入，1 = 在 Thumb 状态进入。
+        // 向量表是 ARM 编码，必须保证 TE=0，否则向量被按 Thumb 解码，
+        // 立刻二次异常并自锁（这正是"静默重启"的直接原因）。
+        if sctlr & (1 << 30) != 0 {
+            sctlr &= !(1 << 30);
             core::arch::asm!("mcr p15, 0, {}, c1, c0, 0", "dsb", "isb", in(reg) sctlr);
         }
     }
@@ -328,21 +331,8 @@ pub extern "C" fn kernel_secondary_main(core_id: u32) -> ! {
 /// 只输出 panic 位置文件/行号与原始消息指针是否可见，保证一定能看到。
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    let mut c = console::CONSOLE.lock();
-    c.init();
-    c.puts("\n[KERNEL PANIC] at ");
-    if let Some(loc) = info.location() {
-        c.puts(loc.file());
-        c.puts(":");
-        console::put_dec(&c, loc.line() as u64);
-        c.puts(":");
-        console::put_dec(&c, loc.column() as u64);
-    } else {
-        c.puts("unknown location");
-    }
-    c.puts("\n[KiraXOS] system halted\n");
-    drop(c);
-    loop {
-        unsafe { core::arch::asm!("wfi") };
+    match info.location() {
+        Some(loc) => crate::exception::panic_report(loc.file(), loc.line(), loc.column()),
+        None => crate::exception::panic_report("unknown", 0, 0),
     }
 }

@@ -218,18 +218,34 @@ fn divmod_u64(n: u64, d: u64) -> (u64, u64) {
     if d == 0 {
         return (0, n);
     }
-    let mut q = 0u64;
-    let mut r = 0u64;
-    let mut i = 64u32;
+    // 全程只用 32 位移位与比较：64 位变量移位会生成 this toolchain 下
+    // 会触发未定义指令的序列（实测 r0=7 时崩在 put_u64 内）。
+    let d32 = d as u32;
+    let lo = n as u32;
+    let hi = (n >> 32) as u32;
+
+    let mut r = 0u32;
+    let mut q_hi = 0u32;
+    let mut i = 32i32;
     while i > 0 {
         i -= 1;
-        r = (r << 1) | ((n >> i) & 1);
-        if r >= d {
-            r -= d;
-            q |= 1u64 << i;
+        r = (r << 1) | ((hi >> (i as u32)) & 1);
+        if r >= d32 {
+            r -= d32;
+            q_hi |= 1u32 << (i as u32);
         }
     }
-    (q, r)
+    let mut q_lo = 0u32;
+    let mut j = 32i32;
+    while j > 0 {
+        j -= 1;
+        r = (r << 1) | ((lo >> (j as u32)) & 1);
+        if r >= d32 {
+            r -= d32;
+            q_lo |= 1u32 << (j as u32);
+        }
+    }
+    (((q_hi as u64) << 32) | (q_lo as u64), r as u64)
 }
 
 /// 输出一个无符号整数（含符号前缀、补零、右对齐宽度）

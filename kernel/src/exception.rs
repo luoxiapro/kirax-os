@@ -38,6 +38,11 @@ fn uart_force_init() {
 
         core::ptr::write_volatile(cr, 0);
         core::ptr::write_volatile(icr, 0x7FF);
+        // 先关 FEN 再开，强制复位收发 FIFO。
+        // 只写 CR=0 不会清 TX FIFO，TXFF 会一直保持 1，导致 putc 的
+        // "等 TXFF 清零" 永远等不到，故障信息反而打不出来。
+        core::ptr::write_volatile(lcrh, 0x60);
+        core::ptr::write_volatile(lcrh, 0x70);
         let div = hz / (16 * BAUD);
         let rem = hz % (16 * BAUD);
         core::ptr::write_volatile(ibrd, div);
@@ -45,6 +50,24 @@ fn uart_force_init() {
         core::ptr::write_volatile(lcrh, 0x70);
         core::ptr::write_volatile(imsc, 0);
         core::ptr::write_volatile(cr, 0x301);
+    }
+}
+
+/// 应急 panic 报告：完全绕开 Console 锁与 core::fmt。
+///
+/// panic 很可能发生在持有 Console 锁的代码里（例如格式化数字时），
+/// panic 处理器若再去 lock() 就会自锁，现象是"静默死机、看不到任何信息"。
+pub fn panic_report(file: &str, line: u32, col: u32) -> ! {
+    uart_force_init();
+    eputs("\n[KERNEL PANIC] at ");
+    eputs(file);
+    eputs(":");
+    ehex(line as u32);
+    eputs(":");
+    ehex(col);
+    eputs("\n[KiraXOS] system halted\n");
+    loop {
+        unsafe { core::arch::asm!("wfe") };
     }
 }
 
