@@ -52,6 +52,8 @@ pub mod font;
 pub mod framebuffer;
 #[cfg(feature = "board_virt")]
 pub mod ramfb;
+#[cfg(feature = "board_virt")]
+pub mod font8x16;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod graphics;
 #[cfg(not(target_arch = "aarch64"))]

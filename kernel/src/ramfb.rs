@@ -25,6 +25,7 @@
 //! `size(4) + select(2) + reserved(2) + name(56)`。
 
 use core::ptr;
+use crate::font8x16;
 
 /// fw_cfg MMIO 基址（QEMU virt 固定）
 const FW_CFG_BASE: usize = 0x0902_0000;
@@ -161,6 +162,42 @@ pub fn stroke_rect(x: u32, y: u32, w: u32, h: u32, color: u32) {
     fill_rect(x + w - 1, y, 1, h, color);
 }
 
+/// 在指定位置绘制一个字符（8x16 点阵）
+pub fn draw_char(x: u32, y: u32, ch: u8, color: u32) {
+    let idx = if ch >= font8x16::FIRST_CHAR && ch <= 126 {
+        (ch - font8x16::FIRST_CHAR) as usize
+    } else {
+        0
+    };
+    let glyph = &font8x16::GLYPHS[idx];
+    for row in 0..font8x16::GLYPH_H {
+        let bits = glyph[row as usize];
+        if bits == 0 {
+            continue;
+        }
+        for col in 0..8u32 {
+            if bits & (1 << (7 - col)) != 0 {
+                put_pixel(x + col, y + row, color);
+            }
+        }
+    }
+}
+
+/// 绘制字符串，返回绘制完成后的 x 坐标。字形步进 8 像素。
+pub fn draw_str(x: u32, y: u32, text: &str, color: u32) -> u32 {
+    let mut cx = x;
+    for b in text.bytes() {
+        draw_char(cx, y, b, color);
+        cx += font8x16::GLYPH_W;
+    }
+    cx
+}
+
+/// 文字宽度（像素）
+pub fn text_width(text: &str) -> u32 {
+    text.len() as u32 * font8x16::GLYPH_W
+}
+
 // ---------------------------------------------------------------------------
 // 初始化
 // ---------------------------------------------------------------------------
@@ -286,8 +323,13 @@ pub fn paint_desktop() {
     fill_rect(92, bar_y + 12, 24, 24, 0x0033_3A44);
     fill_rect(128, bar_y + 12, 24, 24, 0x0033_3A44);
 
-    // 右侧托盘区占位
-    fill_rect(FB_W - 120, bar_y + 18, 96, 12, 0x0028_2E36);
+    // 任务栏上的运行中窗口标签
+    fill_rect(176, bar_y + 12, 150, 24, 0x0022_2A34);
+    draw_str(184, bar_y + 16, "KiraX Explorer", 0x00E6_E9EE);
+
+    // 右侧托盘区：时间与日期
+    draw_str(FB_W - 132, bar_y + 8, "23:48", 0x00E6_E9EE);
+    draw_str(FB_W - 132, bar_y + 26, "2026/12/12", 0x009A_A3AE);
 
     // 窗口
     let wx = 192u32;
@@ -322,14 +364,30 @@ pub fn paint_desktop() {
     fill_rect(wx + ww - btn * 3 - 14, by, btn, btn, 0x003A_3A42);
     fill_rect(wx + ww - btn * 3 - 10, by + btn - 7, btn - 8, 2, COLOR_WHITE);
 
+    // 标题栏文字
+    draw_str(wx + 34, wy + 8, "KiraX Explorer", COLOR_WINDOW_BG);
+
     // 窗口内容：模拟资源管理器左栏 + 内容区
     let content_y = wy + title_h + 1;
     fill_rect(wx + 1, content_y, 180, wh - title_h - 2, 0x00E4_E8ED);
+    let side_items = [
+        "Quick access",
+        "Desktop",
+        "Downloads",
+        "Documents",
+        "Pictures",
+        "This PC",
+        "Network",
+    ];
     let mut row = content_y + 16;
-    while row < wy + wh - 24 {
-        fill_rect(wx + 16, row, 128, 8, 0x0090_98A4);
+    for item in side_items.iter() {
+        fill_rect(wx + 12, row + 3, 6, 6, COLOR_ACCENT);
+        draw_str(wx + 26, row, item, 0x0040_4650);
         row += 28;
     }
+    // 内容区标题
+    draw_str(wx + 200, content_y + 8, "Pictures  (12)", 0x0040_4650);
+
     // 内容区若干「文件卡片」
     let mut cx = wx + 200;
     let mut cy = content_y + 24;
@@ -337,6 +395,9 @@ pub fn paint_desktop() {
     while i < 12 {
         fill_rect(cx, cy, 96, 72, 0x00D0_D6DE);
         stroke_rect(cx, cy, 96, 72, 0x00B4_BCC8);
+        // 卡片内的「缩略图」线条与文件名占位
+        fill_rect(cx + 12, cy + 12, 72, 30, 0x00B8_C2D0);
+        fill_rect(cx + 12, cy + 52, 56, 6, 0x0080_8A96);
         cx += 112;
         if cx + 96 > wx + ww - 16 {
             cx = wx + 200;
