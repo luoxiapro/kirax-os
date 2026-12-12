@@ -85,6 +85,7 @@ pub fn init() {
     FREQ.store(freq, Ordering::Release);
 
     crate::irq::register_handler(TIMER_IRQ, irq_handler);
+    klog!("[timer] p1 handler registered");
 
     // 一次 tick 对应的计数器步进 = freq / 100
     let step = (freq / 100) as u32;
@@ -93,8 +94,10 @@ pub fn init() {
         write_tval(step);
         write_ctl(1); // ENABLE=1, IMASK=0（中断放行）
     }
+    klog!("[timer] p2 ctl on, freq = {}", freq);
 
     gic::enable(TIMER_IRQ);
+    klog!("[timer] p3 ppi enabled");
     ENABLED.store(true, Ordering::Release);
     klog!("[timer] generic timer CNTP @{} Hz, tick 10ms (PPI {})", freq, TIMER_IRQ);
 }

@@ -210,8 +210,7 @@ pub extern "C" fn exception_dispatch(kind: u32, ctx: *mut SavedRegs) -> *mut Sav
         }
         EXC_IRQ => {
             crate::irq::handle_current_irq();
-            // 节拍后可能切换任务（返回新的现场指针）
-            scheduler::maybe_reschedule(ctx)
+            ctx
         }
         EXC_UNDEF => {
             if ctx_ref.from_user() {

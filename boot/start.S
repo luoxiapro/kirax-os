@@ -177,8 +177,8 @@ secondary_entry:
     srsdb sp!, #0x13                    // [sp_svc]  ← lr_exc; [sp_svc+4] ← spsr_exc
     cps #0x13                           // 切换到 SVC 模式
     stmdb sp!, {r0-r12}                 // 保存 r0..r12（52 字节）
-    mov r0, sp                          // r0 = 现场指针
-    mov r1, #\kind                      // r1 = 异常类型
+    mov r0, #\kind                      // r0 = 异常类型（C 签名第一个参数）
+    mov r1, sp                          // r1 = 现场指针
     ldr r2, =exception_dispatch         // Rust: fn(kind, ctx)
     blx r2
     ldmia sp!, {r0-r12}                 // 恢复 r0..r12
@@ -200,14 +200,21 @@ secondary_entry:
     str r1, [r0]
     b .Lundef_dbg
 
+.balign 64
 .Lundef_vector:    EXC_ENTRY EXC_UNDEF, 4
+.balign 64
 .Lsvc_vector:      EXC_ENTRY EXC_SVC, 0
+.balign 64
 .Lprefetch_vector: EXC_ENTRY EXC_PREFETCH, 4
+.balign 64
 .Ldata_vector:     EXC_ENTRY EXC_DATA, 8
+.balign 64
 .Lreserved_vector:
     // 保留向量：不应触发；挂死
     b .
+.balign 64
 .Lirq_vector:      EXC_ENTRY EXC_IRQ, 4
+.balign 64
 .Lfiq_vector:      EXC_ENTRY EXC_FIQ, 4
 
 // ---------------------------------------------------------------------------

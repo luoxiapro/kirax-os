@@ -145,7 +145,14 @@ impl Pl011 {
 
         // ---- 3. 波特率分频：IBRD/FBRD = UART_CLOCK/(16·baud) ----
         //   整数部分 = 商；小数部分 = round(余数/除数 × 64)
+        // virt：QEMU 的 PL011 模型按 IBRD/FBRD 决定"每字符发送时间"。
+        // 用最小分频让 FIFO 快速排空，否则 TXFF 长期为 1，putc 每次都要
+        // 等满超时，整机输出只有约 115 B/s（实测）。
+        #[cfg(feature = "board_virt")]
+        let (divisor, remainder) = (1u32, 0u32);
+        #[cfg(not(feature = "board_virt"))]
         let divisor = UART_CLOCK_HZ / (16 * BAUD);
+        #[cfg(not(feature = "board_virt"))]
         let remainder = UART_CLOCK_HZ % (16 * BAUD);
         let ibrd = divisor;
         let fbrd = ((remainder * 64) + (16 * BAUD) / 2) / (16 * BAUD);
@@ -169,7 +176,7 @@ impl Pl011 {
         let mut spin: u32 = 0;
         while read32(REG_FR) & FR_TXFF != 0 {
             spin += 1;
-            if spin > 200_000 {
+            if spin > 20_000 {
                 break;
             }
             unsafe { core::arch::asm!("nop") }
