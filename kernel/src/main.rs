@@ -105,19 +105,35 @@ pub extern "C" fn kernel_main() -> ! {
     // ---- Phase 1：点亮串口（console 按 SoC 运行时选择驱动） ----
     let mut console = console::CONSOLE.lock();
     console.init();
-    let _ = write!(console, "\n========================================\n");
-    let _ = write!(console, " {OS_NAME} v{OS_VERSION}  ({BUILD_TAG})\n");
-    let _ = write!(console, " {ARCH} | {}\n", soc_name());
-    let _ = write!(console, "========================================\n");
-    #[cfg(not(target_arch = "aarch64"))]
-    let _ = if soc::use_pl011() {
-        write!(console, "[boot] core0 up, PL011 UART0 115200 ready\n")
-    } else {
-        write!(console, "[boot] core0 up, mini UART 115200 ready\n")
-    };
-    #[cfg(target_arch = "aarch64")]
-    let _ = write!(console, "[boot] core0 up, PL011 UART0 115200 ready (AArch64)\n");
+    // 早期启动一律走裸 puts（不经过 core::fmt），保证定位输出绝对可靠
+    console.puts("\n====");
+    console.puts(" KiraX OS boot ====\n");
+    console.puts("[mark] phase1 console ready\n");
     drop(console);
+    {
+        // 实验：完全绕开 core::fmt，纯裸 puts 推进引导阶段
+        let mut c = console::CONSOLE.lock();
+        c.puts("[mark] A done\n");
+        drop(c);
+    }
+    {
+        let mut c = console::CONSOLE.lock();
+        c.puts("[mark] B done\n");
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut c = console::CONSOLE.lock();
+        if soc::use_pl011() {
+            c.puts("[mark] core0 up, PL011 UART0 115200 ready\n");
+        } else {
+            c.puts("[mark] core0 up, mini UART 115200 ready\n");
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut c = console::CONSOLE.lock();
+        c.puts("[mark] core0 up, PL011 UART0 115200 ready (AArch64)\n");
+    }
 
     // ---- Phase 2：内存管理（伙伴分配器 + 全局分配器） ----
     memory::init();

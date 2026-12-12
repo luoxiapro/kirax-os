@@ -11,6 +11,123 @@ use crate::scheduler;
 use crate::klog;
 use crate::syscall;
 
+// ---------------------------------------------------------------------------
+// 故障现场应急输出
+//
+// 关键约束：**不得使用 core::fmt**。故障可能就发生在 fmt 内部，走 fmt 会二次
+// 故障、嵌套压栈，最后静默重启，现场全丢。这里直接用 PL011 裸驱动实例
+// （不取 Console 的 SpinLock，避免故障发生时锁被自己持有而死锁）。
+// ---------------------------------------------------------------------------
+
+/// 强制重置 PL011 到可发送状态。
+///
+/// 故障可能发生在 console.init() 中途（CR 已被写 0、尚未恢复使能），
+/// 此时 TX FIFO 永远不排空，任何输出都会被静默丢弃。所以应急输出前
+/// 无条件重配一遍串口，不依赖之前的状态。
+fn uart_force_init() {
+    let base = crate::board::current::PL011_BASE as *mut u32;
+    let hz = crate::board::current::PL011_CLOCK_HZ;
+    const BAUD: u32 = 115_200;
+    unsafe {
+        let cr = base.add(0x30 / 4);
+        let icr = base.add(0x44 / 4);
+        let ibrd = base.add(0x24 / 4);
+        let fbrd = base.add(0x28 / 4);
+        let lcrh = base.add(0x2C / 4);
+        let imsc = base.add(0x38 / 4);
+
+        core::ptr::write_volatile(cr, 0);
+        core::ptr::write_volatile(icr, 0x7FF);
+        let div = hz / (16 * BAUD);
+        let rem = hz % (16 * BAUD);
+        core::ptr::write_volatile(ibrd, div);
+        core::ptr::write_volatile(fbrd, ((rem * 64) + (16 * BAUD) / 2) / (16 * BAUD));
+        core::ptr::write_volatile(lcrh, 0x70);
+        core::ptr::write_volatile(imsc, 0);
+        core::ptr::write_volatile(cr, 0x301);
+    }
+}
+
+/// 应急输出一个字节串（绕过 Console 锁与 core::fmt）
+fn eputs(s: &str) {
+    let u = crate::pl011::Pl011::new();
+    u.puts(s);
+}
+
+/// 应急输出十六进制（固定 8 位）
+fn ehex(v: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 10];
+    buf[0] = b'0';
+    buf[1] = b'x';
+    let mut i = 0;
+    while i < 8 {
+        let shift = (7 - i) * 4;
+        buf[2 + i] = HEX[((v >> shift) & 0xF) as usize];
+        i += 1;
+    }
+    let u = crate::pl011::Pl011::new();
+    for &b in buf.iter() {
+        u.putc(b);
+    }
+}
+
+/// 读 CP15 故障状态寄存器
+fn read_dfsr() -> u32 {
+    let v: u32;
+    unsafe { core::arch::asm!("mrc p15, 0, {0}, c5, c0, 0", out(reg) v) };
+    v
+}
+fn read_ifsr() -> u32 {
+    let v: u32;
+    unsafe { core::arch::asm!("mrc p15, 0, {0}, c5, c0, 1", out(reg) v) };
+    v
+}
+fn read_far() -> u32 {
+    let v: u32;
+    unsafe { core::arch::asm!("mrc p15, 0, {0}, c6, c0, 0", out(reg) v) };
+    v
+}
+fn read_sp() -> u32 {
+    let v: u32;
+    unsafe { core::arch::asm!("mov {0}, sp", out(reg) v) };
+    v
+}
+
+/// 打印故障现场并停机（绝不返回，绝不走 fmt）
+fn fault_halt(tag: &str, ctx: &SavedRegs) -> ! {
+    uart_force_init();
+    eputs("\n!!! FAULT: ");
+    eputs(tag);
+    eputs(" !!!\n");
+    eputs("  pc   = ");
+    ehex(ctx.pc());
+    eputs("\n  sp   = ");
+    ehex(read_sp());
+    eputs("\n  cpsr = ");
+    ehex(ctx.spsr_exc);
+    eputs("\n  far  = ");
+    ehex(read_far());
+    eputs("\n  dfsr = ");
+    ehex(read_dfsr());
+    eputs("\n  ifsr = ");
+    ehex(read_ifsr());
+    eputs("\n  r0..r3 = ");
+    ehex(ctx.r0);
+    eputs(" ");
+    ehex(ctx.r1);
+    eputs(" ");
+    ehex(ctx.r2);
+    eputs(" ");
+    ehex(ctx.r3);
+    eputs("\n  lr_exc = ");
+    ehex(ctx.lr_exc);
+    eputs("\n!!! halted !!!\n");
+    loop {
+        unsafe { core::arch::asm!("wfe") };
+    }
+}
+
 /// 异常类型编号（与 start.S 的 .equ 一致）
 pub const EXC_UNDEF: u32 = 0;
 pub const EXC_SVC: u32 = 1;
@@ -79,28 +196,21 @@ pub extern "C" fn exception_dispatch(kind: u32, ctx: *mut SavedRegs) -> *mut Sav
                 scheduler::kill_current();
                 ctx
             } else {
-                panic!("未定义指令（内核态） pc={:#010x}", ctx_ref.pc());
+                fault_halt("undefined instruction (kernel)", ctx_ref)
             }
         }
         EXC_PREFETCH | EXC_DATA => {
-            // 读故障地址寄存器
-            let far: u32;
-            unsafe {
-                core::arch::asm!("mrc p15, 0, {0}, c6, c0, 0", out(reg) far); // DFAR/IFAR
-            }
             if ctx_ref.from_user() {
-                klog!("[exc] 用户进程内存访问故障 @ {:#010x} pc={:#010x}，终止", far, ctx_ref.pc());
+                klog!("[exc] 用户进程内存访问故障 @ {:#010x} pc={:#010x}，终止", read_far(), ctx_ref.pc());
                 scheduler::kill_current();
                 ctx
+            } else if kind == EXC_DATA {
+                fault_halt("data abort (kernel)", ctx_ref)
             } else {
-                panic!("内存访问故障（内核态） far={:#010x} pc={:#010x}", far, ctx_ref.pc());
+                fault_halt("prefetch abort (kernel)", ctx_ref)
             }
         }
-        EXC_FIQ => {
-            panic!("FIQ 未实现");
-        }
-        _ => {
-            panic!("未知异常 kind={}", kind);
-        }
+        EXC_FIQ => fault_halt("fiq", ctx_ref),
+        _ => fault_halt("unknown exception", ctx_ref),
     }
 }
