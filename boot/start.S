@@ -180,6 +180,7 @@ secondary_entry:
     mov r0, #\kind                      // r0 = 异常类型（C 签名第一个参数）
     mov r1, sp                          // r1 = 现场指针
     ldr r2, =exception_dispatch         // Rust: fn(kind, ctx)
+    orr r2, r2, #1                      // Rust 侧是 Thumb-2，必须带状态位
     blx r2
     ldmia sp!, {r0-r12}                 // 恢复 r0..r12
     rfeia sp!                           // PC←[sp], CPSR←[sp+4]，返回
