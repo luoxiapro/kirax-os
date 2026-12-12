@@ -239,10 +239,14 @@ pub extern "C" fn kernel_main() -> ! {
     klog!("[boot] 可用堆: {} MB", memory::heap_size() / (1024 * 1024));
 
     // ---- Phase 2：MMU 与页表 ----
-    #[cfg(not(target_arch = "aarch64"))]
+    // virt：恒等映射下不需要 MMU（RAM/外设地址本身就是平坦的），
+    // 且 virt 的段表配置在 QEMU 32 位 A15 上会引起连环中止，暂不启用。
+    #[cfg(all(not(target_arch = "aarch64"), not(feature = "board_virt")))]
     mmu::init();
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(all(not(target_arch = "aarch64"), not(feature = "board_virt")))]
     klog!("[boot] MMU enabled (1:1 映射, 短描述符)");
+    #[cfg(feature = "board_virt")]
+    klog!("[boot] MMU skipped on virt (flat 1:1 memory, MMU off)");
     #[cfg(target_arch = "aarch64")]
     klog!("[boot] MMU enabled by start64 (VMSAv8-64, 1GB block)");
 

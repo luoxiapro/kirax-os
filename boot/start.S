@@ -193,6 +193,13 @@ secondary_entry:
 .equ EXC_IRQ,       4
 .equ EXC_FIQ,       5
 
+.Lundef_dbg:
+    @ 临时诊断桩：完全不依赖栈与 Rust 代码，直接向 PL011 DR 刷 'U'
+    ldr r0, =0x09000000
+    mov r1, #0x55
+    str r1, [r0]
+    b .Lundef_dbg
+
 .Lundef_vector:    EXC_ENTRY EXC_UNDEF, 4
 .Lsvc_vector:      EXC_ENTRY EXC_SVC, 0
 .Lprefetch_vector: EXC_ENTRY EXC_PREFETCH, 4

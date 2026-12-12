@@ -48,6 +48,25 @@ pub fn init() {
     // 清空页表
     l1().iter_mut().for_each(|e| *e = 0);
 
+    #[cfg(feature = "board_virt")]
+    {
+        // QEMU -M virt 的内存布局与树莓派完全不同，必须单独映射：
+        //   RAM        0x4000_0000 .. 0x8000_0000（-m 1024，映射前 1GB）
+        //   外设/GIC   0x0800_0000 .. 0x0902_0000（GIC 0x0800_1000、virtio
+        //             0x0802_0000、PL011 0x0900_0000）
+        // 之前沿用树莓派的 0x0000_0000..0x3C00_0000 映射，开启 MMU 后
+        // 访问 0x0810_0000 立即数据中止（far=0x08100000, dfsr=0x808）。
+        for va in (0x4000_0000usize..0x8000_0000).step_by(0x100_000) {
+            map_section(va, va, SECT_NORMAL);
+        }
+        for va in (0x0800_0000usize..0x0910_0000).step_by(0x100_000) {
+            map_section(va, va, SECT_DEVICE);
+        }
+        enable_mmu();
+        klog!("[mmu] virt 1:1 mapping: RAM 0x40000000-0x7FFFFFFF, DEV 0x08000000-0x090FFFFF");
+    }
+    #[cfg(not(feature = "board_virt"))]
+    {
         // 1) RAM：0x0000_0000 .. 0x3C00_0000 全部映射为普通可缓存内存
         //    （VideoCore 保留区 0x3C00_0000 起不动，保持不可映射，避免踩到 framebuffer）
         for va in (0x0000_0000..0x3C00_0000).step_by(0x100_000) {
@@ -65,7 +84,8 @@ pub fn init() {
         }
 
         enable_mmu();
-    klog!("[mmu] 1:1 mapping: RAM 0x00000000-0x3BFFFFFF, PERIPH 0x3F000000-0x40100000");
+        klog!("[mmu] 1:1 mapping: RAM 0x00000000-0x3BFFFFFF, PERIPH 0x3F000000-0x40100000");
+    }
 }
 
 /// 映射一个 1MB section
