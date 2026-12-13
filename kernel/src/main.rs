@@ -342,7 +342,7 @@ pub extern "C" fn kernel_main() -> ! {
         {
             // 定时器仍未收口：实测第 6 次 IRQ 未进入桩（第 5 次后跳 0x10d8 数据中止），
             // 已排除栈重叠、锁重入、调度器 on_tick 三项，剩余嫌疑在桩的返回路径与 GIC EOI。
-            klog!("[virt] timer held off (dies after 5 irq entries)");
+            klog!("[virt] timer held off (irq sp lands at 0x4001bd20, inside core0 stack)");
         }
 
         klog!("[virt] headless idle loop, tick heartbeat every 1s");

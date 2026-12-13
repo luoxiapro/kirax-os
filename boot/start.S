@@ -218,12 +218,15 @@ secondary_entry:
     @ 显式建帧版 IRQ 入口：现场全部落在 IRQ 自己的栈上，
     @ 不依赖 SRS/RFE 对"写回哪个栈"的隐式约定。
     @
-    @ 帧布局（低地址在前）：spsr, lr_irq, r0..r12
+    @ 帧布局（低地址在前）：r0..r12, lr_irq, spsr  —— 必须与 Rust 的
+    @ SavedRegs 字段顺序严格一致，否则 lr/spsr 会读反
     sub     lr, lr, #4                  @ 修正返回地址
     push    {r0-r12}                    @ 先存通用寄存器（13 字）
 
     mrs     r0, spsr                    @ 被中断时的 CPSR
-    push    {r0, lr}                    @ 再存 spsr 与返回地址
+    sub     sp, sp, #8
+    str     lr, [sp]                    @ 偏移 52：lr_exc
+    str     r0, [sp, #4]                @ 偏移 56：spsr_exc
 
     mov     r0, sp                      @ r0 = 现场指针
     ldr     r4, =__irq_frame_sp
@@ -240,7 +243,9 @@ secondary_entry:
     ldr     r4, [r4]                    @ 取回现场指针
     cps     #0x12                       @ 回 IRQ 模式
     mov     sp, r4
-    pop     {r0, lr}                    @ r0 = spsr, lr = 返回地址
+    ldr     lr, [sp]                    @ 返回地址
+    ldr     r0, [sp, #4]                @ spsr
+    add     sp, sp, #8
     msr     spsr_cxsf, r0
     pop     {r0-r12}                    @ 恢复全部通用寄存器
     movs    pc, lr                      @ 恢复 CPSR 并返回被中断的代码

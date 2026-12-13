@@ -77,7 +77,9 @@ __stack_top_core3 = __stacks_start + 4 * __STACK_SIZE;
    ARM 异常入口用 srsdb 保存现场到"当前模式的 SP"，若该 banked SP 为 0
    会写入 0xFFFFFFFx 直接二次故障，表现为启动后静默重启、看不到任何
    故障信息。这里从 core0 栈区底部划出 4×1KB 专供异常模式使用。 */
-__stack_irq_top = __stacks_start + 0x400;
-__stack_abt_top = __stacks_start + 0x800;
-__stack_und_top = __stacks_start + 0xC00;
-__stack_fiq_top = __stacks_start + 0x1000;
+/* 四个异常模式各占独立区间的顶端（16KB 区切 4 份 4KB），
+   绝不与 __stacks_start 起的 core0 SVC 栈重叠 */
+__stack_irq_top = __irq_stack_base + 0x4000;
+__stack_abt_top = __irq_stack_base + 0x1000;
+__stack_und_top = __irq_stack_base + 0x2000;
+__stack_fiq_top = __irq_stack_base + 0x3000;
