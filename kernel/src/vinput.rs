@@ -44,6 +44,13 @@ const R_QUEUE_NOTIFY: usize = 0x50;
 const R_INT_STATUS: usize = 0x60;
 const R_INT_ACK: usize = 0x64;
 const R_STATUS: usize = 0x70;
+const R_QUEUE_READY: usize = 0x44;
+const R_QDESC_L: usize = 0x80;
+const R_QDESC_H: usize = 0x84;
+const R_QDRIVER_L: usize = 0x90;
+const R_QDRIVER_H: usize = 0x94;
+const R_QDEVICE_L: usize = 0xa0;
+const R_QDEVICE_H: usize = 0xa4;
 const R_CONFIG: usize = 0x80;
 
 const MAGIC: u32 = 0x7472_6976;
@@ -161,6 +168,7 @@ unsafe fn setup(base: usize, mem_ptr: *mut u8, ev_ptr: *mut u8) -> Option<Dev> {
     if max < QN {
         return None;
     }
+    let version = mmio_r(base, R_VERSION);
 
     // 1) 状态机：复位 -> ACK -> DRIVER
     mmio_w(base, R_STATUS, 0);
@@ -170,25 +178,53 @@ unsafe fn setup(base: usize, mem_ptr: *mut u8, ev_ptr: *mut u8) -> Option<Dev> {
     st |= S_DRIVER;
     mmio_w(base, R_STATUS, st);
 
-    // 2) 特性协商：本驱动不需要任何特性位
-    mmio_w(base, R_HOST_FEAT_SEL, 0);
-    let _host = mmio_r(base, R_HOST_FEAT);
-    mmio_w(base, R_GUEST_FEAT_SEL, 0);
-    mmio_w(base, R_GUEST_FEAT, 0);
+    // 2) 特性协商
+    let version = mmio_r(base, R_VERSION);
+    if version >= 2 {
+        // modern 必须显式接受 VIRTIO_F_VERSION_1 = bit 32（高字 bit0）
+        mmio_w(base, R_HOST_FEAT_SEL, 1);
+        let hi = mmio_r(base, R_HOST_FEAT);
+        if hi & 1 == 0 {
+            return None; // 设备不支持 v1，无法按 modern 走
+        }
+        mmio_w(base, R_GUEST_FEAT_SEL, 1);
+        mmio_w(base, R_GUEST_FEAT, 1);
+        mmio_w(base, R_GUEST_FEAT_SEL, 0);
+        mmio_w(base, R_GUEST_FEAT, 0);
+    } else {
+        mmio_w(base, R_HOST_FEAT_SEL, 0);
+        let _host = mmio_r(base, R_HOST_FEAT);
+        mmio_w(base, R_GUEST_FEAT_SEL, 0);
+        mmio_w(base, R_GUEST_FEAT, 0);
+    }
     st |= S_FEATURES_OK;
     mmio_w(base, R_STATUS, st);
     if mmio_r(base, R_STATUS) & S_FEATURES_OK == 0 {
         return None;
     }
 
-    // 3) 队列 0
-    mmio_w(base, R_GUEST_PAGE_SIZE, PAGE as u32);
-    mmio_w(base, R_QUEUE_SEL, 0);
-    mmio_w(base, R_QUEUE_NUM, QN as u32);
-    mmio_w(base, R_QUEUE_ALIGN, PAGE as u32);
-
     let mem = mem_ptr as usize;
     let ev = ev_ptr as usize;
+
+    // 3) 队列 0：两套传输的寄存器语义不同
+    mmio_w(base, R_QUEUE_SEL, 0);
+    if version >= 2 {
+        // modern：descriptor / driver(avail) / device(used) 三个地址显式给出，
+        // QueueNum 真正生效，不再有 align 的概念
+        mmio_w(base, R_QUEUE_READY, 0);
+        mmio_w(base, R_QUEUE_NUM, QN as u32);
+        mmio_w(base, R_QDESC_L, mem as u32);
+        mmio_w(base, R_QDESC_H, ((mem as u64) >> 32) as u32);
+        mmio_w(base, R_QDRIVER_L, (mem + PAGE) as u32);
+        mmio_w(base, R_QDRIVER_H, (((mem + PAGE) as u64) >> 32) as u32);
+        mmio_w(base, R_QDEVICE_L, (mem + PAGE * 2) as u32);
+        mmio_w(base, R_QDEVICE_H, (((mem + PAGE * 2) as u64) >> 32) as u32);
+    } else {
+        // legacy：PFN + align
+        mmio_w(base, R_GUEST_PAGE_SIZE, PAGE as u32);
+        mmio_w(base, R_QUEUE_NUM, QN as u32);
+        mmio_w(base, R_QUEUE_ALIGN, PAGE as u32);
+    }
 
     // 描述符表
     let desc = mem as *mut Desc;
@@ -217,11 +253,16 @@ unsafe fn setup(base: usize, mem_ptr: *mut u8, ev_ptr: *mut u8) -> Option<Dev> {
     core::ptr::write_volatile(&mut (*used).flags, 0);
     core::ptr::write_volatile(&mut (*used).idx, 0);
 
-    mmio_w(base, R_QUEUE_PFN, (mem >> 12) as u32);
+    if version >= 2 {
+        mmio_w(base, R_QUEUE_READY, 1);
+    } else {
+        mmio_w(base, R_QUEUE_PFN, (mem >> 12) as u32);
+    }
     crate::klog!(
-        "[input] q0 nummax={} pfn={:#x}",
+        "[input] q0 v{} nummax={} ready={}",
+        version,
         mmio_r(base, R_QUEUE_NUM_MAX),
-        mmio_r(base, R_QUEUE_PFN)
+        if version >= 2 { mmio_r(base, R_QUEUE_READY) } else { 1 }
     );
 
     // 4) 上线

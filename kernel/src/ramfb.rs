@@ -364,8 +364,11 @@ const CUR_MASK: [u16; 16] = [
 
 const CUR_W: usize = 16;
 const CUR_H: usize = 16;
+// 描边会往右下多画 1 像素，备份区要多留一圈，否则旧位置会留下黑点
+const CUR_BW: usize = CUR_W + 2;
+const CUR_BH: usize = CUR_H + 2;
 
-static mut CUR_BAK: [u32; CUR_W * CUR_H] = [0; CUR_W * CUR_H];
+static mut CUR_BAK: [u32; CUR_BW * CUR_BH] = [0; CUR_BW * CUR_BH];
 static mut CUR_OX: i32 = -1;
 static mut CUR_OY: i32 = -1;
 
@@ -381,9 +384,9 @@ unsafe fn cursor_restore() {
     if CUR_OX < 0 {
         return;
     }
-    for row in 0..CUR_H {
-        for col in 0..CUR_W {
-            let c = CUR_BAK[row * CUR_W + col];
+    for row in 0..CUR_BH {
+        for col in 0..CUR_BW {
+            let c = CUR_BAK[row * CUR_BW + col];
             put_pixel((CUR_OX + col as i32) as u32, (CUR_OY + row as i32) as u32, c);
         }
     }
@@ -395,9 +398,9 @@ pub fn cursor_redraw() {
     let y = crate::vinput::CURSOR_Y.load(core::sync::atomic::Ordering::Relaxed);
     unsafe {
         cursor_restore();
-        for row in 0..CUR_H {
-            for col in 0..CUR_W {
-                CUR_BAK[row * CUR_W + col] = peek_pixel(x + col as i32, y + row as i32);
+        for row in 0..CUR_BH {
+            for col in 0..CUR_BW {
+                CUR_BAK[row * CUR_BW + col] = peek_pixel(x + col as i32, y + row as i32);
             }
         }
         // 描边：把掩码往右下偏一格画黑

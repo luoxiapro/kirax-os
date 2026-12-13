@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""最小 RFB(VNC) 客户端：只做握手 + 注入鼠标/键盘事件。
+
+用途：QEMU 的 HMP sendkey 与 QMP input-send-event 都要求设备绑定到
+QemuConsole，在 ramfb 控制台下绑定不成立。改用真正的 VNC 客户端连上
+QEMU 的 5900+N 端口，事件走「控制台 -> 输入层 -> virtio-input」正常路径。
+"""
+import socket
+import struct
+import sys
+import time
+
+
+def recv_exact(s, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            raise RuntimeError("连接断开")
+        buf += chunk
+    return buf
+
+
+def handshake(s):
+    ver = recv_exact(s, 12)
+    print("server version:", ver.decode(errors="ignore").strip())
+    s.sendall(b"RFB 003.008\n")
+
+    n = recv_exact(s, 1)[0]
+    types = list(recv_exact(s, n))
+    print("security types:", types)
+    if 1 not in types:
+        raise RuntimeError("服务端不支持 None 认证: %s" % types)
+    s.sendall(bytes([1]))  # None
+
+    ok = struct.unpack(">I", recv_exact(s, 4))[0]
+    print("security result:", ok)
+
+    s.sendall(bytes([1]))  # ClientInit: shared
+
+    w, h = struct.unpack(">HH", recv_exact(s, 4))
+    pf = recv_exact(s, 16)
+    name_len = struct.unpack(">I", recv_exact(s, 4))[0]
+    name = recv_exact(s, name_len).decode(errors="ignore")
+    print("desktop %dx%d name=%r" % (w, h, name))
+    return w, h
+
+
+def key_event(s, keysym, down=True):
+    s.sendall(struct.pack(">BBHI", 4, 1 if down else 0, 0, keysym))
+
+
+def pointer_event(s, mask, x, y):
+    s.sendall(struct.pack(">BBHH", 5, mask, x, y))
+
+
+def main():
+    host = "127.0.0.1"
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 5950
+    s = socket.create_connection((host, port), timeout=10)
+    w, h = handshake(s)
+
+    # 1) 鼠标：从中心出发，分几步走到右下
+    cx, cy = w // 2, h // 2
+    pointer_event(s, 0, cx, cy)
+    time.sleep(0.3)
+    for fx, fy in [(0.62, 0.58), (0.72, 0.66), (0.80, 0.74)]:
+        pointer_event(s, 0, int(w * fx), int(h * fy))
+        time.sleep(0.35)
+    print("pointer moved to", int(w * 0.80), int(h * 0.74))
+
+    # 2) 键盘：敲 a b c（keysym 与 ASCII 小写一致）
+    for ch in "abc":
+        key_event(s, ord(ch), True)
+        time.sleep(0.12)
+        key_event(s, ord(ch), False)
+        time.sleep(0.25)
+    print("keys sent: a b c")
+
+    # 3) 留时间给 guest 轮询
+    time.sleep(1.2)
+    s.close()
+
+
+if __name__ == "__main__":
+    main()
