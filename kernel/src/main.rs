@@ -105,6 +105,7 @@ pub const BUILD_TAG: &str = env!("CARGO_PKG_VERSION");
 
 extern "C" {
     static __stack_top_core0: u8;
+    static __irq_stack_top: u8;
 }
 
 /// 为 IRQ / ABT / UND / FIQ 四个异常模式分别建立 banked SP。
@@ -113,12 +114,25 @@ extern "C" {
 fn init_exception_stacks(svc_top: u32) {
     // CPSR 模式位
     const M_SVC: u32 = 0x13;
-    const MODES: [(u32, u32); 4] = [
-        (0x12, 0x1000), // IRQ
-        (0x17, 0x2000), // ABT
-        (0x1B, 0x3000), // UND
-        (0x11, 0x4000), // FIQ
+    // IRQ 用链接脚本里独立划出的 16KB 栈（__irq_stack_top），
+    // 其余异常模式仍从 core0 的 SVC 栈顶部向下切 1KB。
+    let irq_top = unsafe { &__irq_stack_top as *const u8 as u32 };
+    const MODES: [(u32, u32); 3] = [
+        (0x17, 0x1000), // ABT
+        (0x1B, 0x2000), // UND
+        (0x11, 0x3000), // FIQ
     ];
+    unsafe {
+        core::arch::asm!(
+            "msr cpsr_c, {m}",
+            "mov sp, {t}",
+            "msr cpsr_c, {s}",
+            m = in(reg) 0x12u32,
+            t = in(reg) irq_top,
+            s = in(reg) M_SVC,
+            options(nostack, nomem)
+        );
+    }
     let mut i = 0usize;
     while i < MODES.len() {
         let (mode, off) = MODES[i];
@@ -326,9 +340,9 @@ pub extern "C" fn kernel_main() -> ! {
         // 这样复现中断问题时画面仍然是完整的。
         #[cfg(feature = "board_virt")]
         {
-            // 定时器暂不武装：首次中断进入约十次后会跳到低地址并在数据中止里停住，
-            // 该问题未修完之前保持关闭，保证图形链路可稳定演示。
-            klog!("[virt] timer held off (irq return path still faulting)");
+            // 定时器仍未收口：实测第 6 次 IRQ 未进入桩（第 5 次后跳 0x10d8 数据中止），
+            // 已排除栈重叠、锁重入、调度器 on_tick 三项，剩余嫌疑在桩的返回路径与 GIC EOI。
+            klog!("[virt] timer held off (dies after 5 irq entries)");
         }
 
         klog!("[virt] headless idle loop, tick heartbeat every 1s");

@@ -25,7 +25,7 @@ pub const TIMER_IRQ: u32 = 30;
 /// 节拍间隔：10ms（与 raspi 实现保持一致，调度器按 100Hz 计时）
 pub const TICK_INTERVAL_US: u64 = 10_000;
 
-static TICKS: SpinLock<u64> = SpinLock::new(0);
+static TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static FREQ: AtomicU64 = AtomicU64::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -122,7 +122,7 @@ pub fn time_us() -> u64 {
 
 /// tick 计数
 pub fn ticks() -> u64 {
-    *TICKS.lock()
+    TICKS.load(Ordering::Acquire)
 }
 
 /// 忙等微秒
@@ -135,7 +135,7 @@ pub fn delay_us(us: u64) {
 
 /// 定时器中断处理（IRQ 上下文）
 fn irq_handler() {
-    *TICKS.lock() += 1;
+    TICKS.fetch_add(1, Ordering::AcqRel);
 
     // 清 ISTATUS：写 CNTP_CTL 的 ENABLE 位即可清除触发状态，再装下一轮
     // 步进量在 init 时算好，中断里只读，避免走 64 位除法
@@ -146,5 +146,6 @@ fn irq_handler() {
         write_ctl(1);
     }
 
-    crate::scheduler::on_tick();
+    // virt 上调度器未初始化，先不调用（待接多任务时再按板子分叉）
+    // crate::scheduler::on_tick();
 }

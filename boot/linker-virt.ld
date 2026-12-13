@@ -44,6 +44,13 @@ SECTIONS
     }
 
     /* 4 核内核栈（NOBITS：不占 kernel7.img 文件空间） */
+    /* 独立的 IRQ 栈：不再与 core0 的 SVC 栈区间重叠 */
+    .irqstack (NOLOAD) : ALIGN(16) {
+        __irq_stack_base = .;
+        . += 16K;
+        __irq_stack_top = .;
+    }
+
     .stacks (NOLOAD) : ALIGN(16) {
         __stacks_start = .;
         . += 4 * __STACK_SIZE;
