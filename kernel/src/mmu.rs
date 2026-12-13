@@ -59,11 +59,11 @@ pub fn init() {
         for va in (0x4000_0000usize..0x8000_0000).step_by(0x100_000) {
             map_section(va, va, SECT_NORMAL);
         }
-        for va in (0x0800_0000usize..0x0910_0000).step_by(0x100_000) {
+        for va in (0x0800_0000usize..0x0a20_0000).step_by(0x100_000) {
             map_section(va, va, SECT_DEVICE);
         }
         enable_mmu();
-        klog!("[mmu] virt 1:1 mapping: RAM 0x40000000-0x7FFFFFFF, DEV 0x08000000-0x090FFFFF");
+        klog!("[mmu] virt 1:1 mapping: RAM 0x40000000-0x7FFFFFFF, DEV 0x08000000-0x0A1FFFFF (含 virtio-mmio)");
     }
     #[cfg(not(feature = "board_virt"))]
     {

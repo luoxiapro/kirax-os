@@ -38,6 +38,8 @@ pub mod gic;
 /// virt 平台：ARM generic timer
 #[cfg(feature = "board_virt")]
 pub mod gtimer;
+#[cfg(feature = "board_virt")]
+pub mod vinput;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod exception;
 #[cfg(not(target_arch = "aarch64"))]
@@ -334,6 +336,10 @@ pub extern "C" fn kernel_main() -> ! {
                 );
                 ramfb::paint_desktop();
                 klog!("[fb] desktop sample painted, screen should be visible now");
+
+                let n = vinput::init();
+                klog!("[input] virtio input devices online: {}", n);
+                ramfb::cursor_redraw();
             }
             Err(e) => klog!("[fb] ramfb init failed: {}", e),
         }
@@ -364,6 +370,11 @@ pub extern "C" fn kernel_main() -> ! {
             if us >= next_us {
                 next_us = us + 500_000;
                 {
+                    let keys = vinput::poll();
+                    if keys > 0 {
+                        let lk = vinput::LAST_KEY.load(core::sync::atomic::Ordering::Relaxed);
+                        klog!("[input] key code={} value={}", lk >> 16, lk & 0xFFFF);
+                    }
                     let ticks = timer::ticks();
                     klog!("[virt] alive {} us ticks {} stage {:#x}", us, ticks, crate::irq::stage());
                     ramfb::paint_clock(ticks / 100, ticks);

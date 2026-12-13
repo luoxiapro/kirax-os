@@ -338,6 +338,90 @@ pub fn paint_clock(secs: u64, ticks: u64) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// 鼠标光标
+// ---------------------------------------------------------------------------
+/// 光标形状：16x16 位图，1 表示实心
+const CUR_MASK: [u16; 16] = [
+    0b1000_0000_0000_0000,
+    0b1100_0000_0000_0000,
+    0b1110_0000_0000_0000,
+    0b1111_0000_0000_0000,
+    0b1111_1000_0000_0000,
+    0b1111_1100_0000_0000,
+    0b1111_1110_0000_0000,
+    0b1111_1111_0000_0000,
+    0b1111_1111_1000_0000,
+    0b1111_1111_1100_0000,
+    0b1111_1100_0000_0000,
+    0b1100_1110_0000_0000,
+    0b1000_0111_0000_0000,
+    0b0000_0111_0000_0000,
+    0b0000_0011_1000_0000,
+    0b0000_0010_0000_0000,
+];
+
+const CUR_W: usize = 16;
+const CUR_H: usize = 16;
+
+static mut CUR_BAK: [u32; CUR_W * CUR_H] = [0; CUR_W * CUR_H];
+static mut CUR_OX: i32 = -1;
+static mut CUR_OY: i32 = -1;
+
+fn peek_pixel(x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= FB_W as i32 || y >= FB_H as i32 {
+        return 0;
+    }
+    unsafe { ptr::read_volatile((FB_ADDR as *const u32).add((y as usize) * FB_W as usize + x as usize)) }
+}
+
+/// 把旧位置的背景还原回去
+unsafe fn cursor_restore() {
+    if CUR_OX < 0 {
+        return;
+    }
+    for row in 0..CUR_H {
+        for col in 0..CUR_W {
+            let c = CUR_BAK[row * CUR_W + col];
+            put_pixel((CUR_OX + col as i32) as u32, (CUR_OY + row as i32) as u32, c);
+        }
+    }
+}
+
+/// 按当前坐标重画光标：先存背景，再画白箭头加黑描边
+pub fn cursor_redraw() {
+    let x = crate::vinput::CURSOR_X.load(core::sync::atomic::Ordering::Relaxed);
+    let y = crate::vinput::CURSOR_Y.load(core::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        cursor_restore();
+        for row in 0..CUR_H {
+            for col in 0..CUR_W {
+                CUR_BAK[row * CUR_W + col] = peek_pixel(x + col as i32, y + row as i32);
+            }
+        }
+        // 描边：把掩码往右下偏一格画黑
+        for row in 0..CUR_H {
+            let bits = CUR_MASK[row];
+            for col in 0..CUR_W {
+                if bits & (0x8000 >> col) != 0 {
+                    put_pixel((x + col as i32 + 1) as u32, (y + row as i32 + 1) as u32, 0x0000_0000);
+                }
+            }
+        }
+        for row in 0..CUR_H {
+            let bits = CUR_MASK[row];
+            for col in 0..CUR_W {
+                if bits & (0x8000 >> col) != 0 {
+                    put_pixel((x + col as i32) as u32, (y + row as i32) as u32, 0x00FF_FFFF);
+                }
+            }
+        }
+        CUR_OX = x;
+        CUR_OY = y;
+    }
+}
+
 pub fn paint_desktop() {
     // 壁纸：竖直渐变，每 4 行一个色阶，避免逐行插值开销
     let mut y = 0u32;
