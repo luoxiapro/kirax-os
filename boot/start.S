@@ -270,6 +270,27 @@ __aeabi_unwind_cpp_pr1:
 
 .section .bss
 .balign 4
+
+// ---------------------------------------------------------------------------
+// ARM 态例程：Thumb 侧的 cps 切模式不生效，切模式必须回到 ARM 指令集做。
+// 调用约定：blx 进来（bit0=0 自动切 ARM），bx lr 返回（lr bit0=1 切回 Thumb）。
+// ---------------------------------------------------------------------------
+.global __set_irq_stack
+.type __set_irq_stack, %function
+__set_irq_stack:
+    cps     #0x12                       // 切 IRQ 模式
+    mov     sp, r0                      // r0 = 目标栈顶
+    cps     #0x13                       // 回 SVC
+    bx      lr
+
+.global __get_irq_stack
+.type __get_irq_stack, %function
+__get_irq_stack:
+    cps     #0x12
+    mov     r0, sp
+    cps     #0x13
+    bx      lr
+
 .global __irq_frame_sp
 __irq_frame_sp:
     .word 0

@@ -106,6 +106,8 @@ pub const BUILD_TAG: &str = env!("CARGO_PKG_VERSION");
 extern "C" {
     static __stack_top_core0: u8;
     static __irq_stack_top: u8;
+    fn __set_irq_stack(top: u32);
+    fn __get_irq_stack() -> u32;
 }
 
 /// 为 IRQ / ABT / UND / FIQ 四个异常模式分别建立 banked SP。
@@ -342,7 +344,9 @@ pub extern "C" fn kernel_main() -> ! {
         {
             // 定时器仍未收口：实测第 6 次 IRQ 未进入桩（第 5 次后跳 0x10d8 数据中止），
             // 已排除栈重叠、锁重入、调度器 on_tick 三项，剩余嫌疑在桩的返回路径与 GIC EOI。
-            klog!("[virt] timer held off (irq sp lands at 0x4001bd20, inside core0 stack)");
+            // ARM 态例程已就位（__set_irq_stack），但 blx 过去触发未定义指令，
+            // 说明例程所在段/对齐还有问题；中断链路在解决前保持不武装。
+            klog!("[virt] timer held off (arm-mode irq stack helper faulted)");
         }
 
         klog!("[virt] headless idle loop, tick heartbeat every 1s");
