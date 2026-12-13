@@ -322,6 +322,15 @@ pub extern "C" fn kernel_main() -> ! {
             Err(e) => klog!("[fb] ramfb init failed: {}", e),
         }
 
+        // 桌面画完再武装定时器：中断要等画面落地之后才进来，
+        // 这样复现中断问题时画面仍然是完整的。
+        #[cfg(feature = "board_virt")]
+        {
+            crate::gtimer::init();
+            unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) };
+            klog!("[virt] timer armed after painting, IRQ enabled");
+        }
+
         klog!("[virt] headless idle loop, tick heartbeat every 1s");
         let mut last = 0u64;
         loop {

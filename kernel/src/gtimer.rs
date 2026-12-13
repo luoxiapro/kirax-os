@@ -80,6 +80,9 @@ fn read_ctl() -> u32 {
 }
 
 /// 初始化：注册 GIC 中断 + 启动周期比较
+/// 每个 tick 的计数器步进（在 init 里算好，中断里不再做 64 位除法）
+static STEP: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 pub fn init() {
     let freq = read_freq();
     FREQ.store(freq, Ordering::Release);
@@ -89,6 +92,7 @@ pub fn init() {
 
     // 一次 tick 对应的计数器步进 = freq / 100
     let step = (freq / 100) as u32;
+    STEP.store(step, Ordering::Release);
     unsafe {
         write_ctl(0); // 先关，清 ISTATUS
         write_tval(step);
@@ -134,7 +138,8 @@ fn irq_handler() {
     *TICKS.lock() += 1;
 
     // 清 ISTATUS：写 CNTP_CTL 的 ENABLE 位即可清除触发状态，再装下一轮
-    let step = (FREQ.load(Ordering::Acquire) / 100) as u32;
+    // 步进量在 init 时算好，这里只读，避免中断上下文里走 64 位除法
+    let step = STEP.load(Ordering::Acquire);
     unsafe {
         write_ctl(0);
         write_tval(step);
