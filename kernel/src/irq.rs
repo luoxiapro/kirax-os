@@ -38,6 +38,30 @@ mod virt_backend {
         crate::gic::disable(irq);
     }
 
+    /// 无锁裸串口打点：不经过 klog、不抢任何锁，中断里也能安全输出
+    #[inline]
+    fn raw_putc(c: u8) {
+        unsafe {
+            let dr = 0x0900_0000 as *mut u32;
+            let fr = 0x0900_0018 as *mut u32;
+            let mut n = 0u32;
+            while (core::ptr::read_volatile(fr) & (1 << 5)) != 0 && n < 200_000 {
+                n += 1;
+            }
+            core::ptr::write_volatile(dr, c as u32);
+        }
+    }
+
+    pub fn raw_tag(tag: u8, v: u32) {
+        raw_putc(tag);
+        raw_putc(b'=');
+        for i in (0..8).rev() {
+            let d = ((v >> (i * 4)) & 0xF) as u8;
+            raw_putc(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+        }
+        raw_putc(b' ');
+    }
+
     pub fn handle_current_irq() {
         // 一次 IRQ 可能排队多个源，循环应答直到无待处理（IAR 返回伪中断）
         while let Some(id) = crate::gic::ack() {
@@ -47,7 +71,7 @@ mod virt_backend {
                 drop(handlers);
                 match h {
                     Some(f) => f(),
-                    None => klog!("[irq] 未注册的 GIC IRQ #{}", id),
+                    None => {}
                 }
             }
             crate::gic::eoi(id);

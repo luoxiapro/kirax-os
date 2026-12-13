@@ -344,26 +344,20 @@ pub extern "C" fn kernel_main() -> ! {
         {
             // 定时器仍未收口：实测第 6 次 IRQ 未进入桩（第 5 次后跳 0x10d8 数据中止），
             // 已排除栈重叠、锁重入、调度器 on_tick 三项，剩余嫌疑在桩的返回路径与 GIC EOI。
-            // ARM 例程已验证可用：IRQ SP 成功钉到 0x4001bdf0（独立 16KB 区）。
-            // 但中断仍会在若干次后跳到 0x9d000001（带 Thumb 位的野函数指针），
-            // 定位中；在此之前保持不武装，保证桌面稳定。
-            klog!("[virt] timer held off (irq jumps to wild fn ptr 0x9d000001)");
+            // 定时器 IRQ 仍在收口：中断能进入、帧已正确，但处理完返回后主线程停滞。
+            // 在此之前不武装，改用 CNTPCT 直接读计数器驱动心跳，保证可演示。
+            klog!("[virt] timer not armed (irq post-return stall wip)");
         }
 
-        klog!("[virt] headless idle loop, tick heartbeat every 1s");
-        let mut last = 0u64;
+        klog!("[virt] alive probe: 500ms cadence via CNTPCT, no irq dependency");
+        let mut next_us = 500_000u64;
         loop {
-            let t = timer::ticks();
-            if t >= last + 100 {
-                last = t;
-                klog!(
-                    "[virt] heartbeat: {} ticks / {} ms, uptime {} us",
-                    t,
-                    t * timer::TICK_INTERVAL_US / 1000,
-                    timer::time_us()
-                );
+            let us = timer::time_us();
+            if us >= next_us {
+                next_us = us + 500_000;
+                klog!("[virt] alive {} us ticks {}", us, timer::ticks());
             }
-            unsafe { core::arch::asm!("wfe") };
+            core::hint::spin_loop();
         }
     }
     #[cfg(target_arch = "aarch64")]

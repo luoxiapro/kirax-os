@@ -215,40 +215,21 @@ secondary_entry:
     b .
 .balign 64
 .Lirq_vector:
-    @ 显式建帧版 IRQ 入口：现场全部落在 IRQ 自己的栈上，
-    @ 不依赖 SRS/RFE 对"写回哪个栈"的隐式约定。
-    @
-    @ 帧布局（低地址在前）：r0..r12, lr_irq, spsr  —— 必须与 Rust 的
-    @ SavedRegs 字段顺序严格一致，否则 lr/spsr 会读反
-    sub     lr, lr, #4                  @ 修正返回地址
-    push    {r0-r12}                    @ 先存通用寄存器（13 字）
+    @ 经典 SRSDB/RFEIA 配对：硬件保证 SPSR/LR 的存取与模式切换，
+    @ 压栈顺序恰好等于 SavedRegs 的 [r0..r12][lr_exc][spsr_exc]
+    sub     lr, lr, #4
+    srsdb   sp!, #0x13                  @ lr_irq, spsr_irq 落到 SVC 栈
+    cps     #0x13                       @ 切 SVC（I 位仍是屏蔽状态）
+    push    {r0-r12}                    @ 通用寄存器压在其下方
 
-    mrs     r0, spsr                    @ 被中断时的 CPSR
-    sub     sp, sp, #8
-    str     lr, [sp]                    @ 偏移 52：lr_exc
-    str     r0, [sp, #4]                @ 偏移 56：spsr_exc
-
-    mov     r0, sp                      @ r0 = 现场指针
-    ldr     r4, =__irq_frame_sp
-    str     r0, [r4]                    @ 存进静态变量，切模式后还能取回
-
-    cps     #0x13                       @ 切到 SVC，Rust 代码在 SVC 栈上跑
-    mov     r1, r0                      @ ctx = 现场指针
+    mov     r1, sp                      @ ctx = 帧指针
     mov     r0, #4                      @ kind = EXC_IRQ
     ldr     r2, =exception_dispatch
-    orr     r2, r2, #1                  @ Rust 侧是 Thumb-2
+    orr     r2, r2, #1
     blx     r2
 
-    ldr     r4, =__irq_frame_sp
-    ldr     r4, [r4]                    @ 取回现场指针
-    cps     #0x12                       @ 回 IRQ 模式
-    mov     sp, r4
-    ldr     lr, [sp]                    @ 返回地址
-    ldr     r0, [sp, #4]                @ spsr
-    add     sp, sp, #8
-    msr     spsr_cxsf, r0
-    pop     {r0-r12}                    @ 恢复全部通用寄存器
-    movs    pc, lr                      @ 恢复 CPSR 并返回被中断的代码
+    pop     {r0-r12}
+    rfeia   sp!                         @ 恢复 PC 与 CPSR，原子返回
 .balign 64
 .Lfiq_vector:      EXC_ENTRY EXC_FIQ, 4
 
@@ -294,6 +275,12 @@ __get_irq_stack:
 
 .section .bss
 .balign 4
+.global __irq_dbg_spsr
+__irq_dbg_spsr:
+    .word 0
+.global __irq_dbg_lr
+__irq_dbg_lr:
+    .word 0
 .global __irq_frame_sp
 __irq_frame_sp:
     .word 0

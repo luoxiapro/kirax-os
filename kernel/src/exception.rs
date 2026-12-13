@@ -209,6 +209,7 @@ pub extern "C" fn exception_dispatch(kind: u32, ctx: *mut SavedRegs) -> *mut Sav
             ctx
         }
         EXC_IRQ => {
+
             crate::irq::handle_current_irq();
             ctx
         }
