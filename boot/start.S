@@ -214,7 +214,36 @@ secondary_entry:
     // 保留向量：不应触发；挂死
     b .
 .balign 64
-.Lirq_vector:      EXC_ENTRY EXC_IRQ, 4
+.Lirq_vector:
+    @ 显式建帧版 IRQ 入口：现场全部落在 IRQ 自己的栈上，
+    @ 不依赖 SRS/RFE 对"写回哪个栈"的隐式约定。
+    @
+    @ 帧布局（低地址在前）：spsr, lr_irq, r0..r12
+    sub     lr, lr, #4                  @ 修正返回地址
+    push    {r0-r12}                    @ 先存通用寄存器（13 字）
+
+    mrs     r0, spsr                    @ 被中断时的 CPSR
+    push    {r0, lr}                    @ 再存 spsr 与返回地址
+
+    mov     r0, sp                      @ r0 = 现场指针
+    ldr     r4, =__irq_frame_sp
+    str     r0, [r4]                    @ 存进静态变量，切模式后还能取回
+
+    cps     #0x13                       @ 切到 SVC，Rust 代码在 SVC 栈上跑
+    mov     r1, r0                      @ ctx = 现场指针
+    mov     r0, #4                      @ kind = EXC_IRQ
+    ldr     r2, =exception_dispatch
+    orr     r2, r2, #1                  @ Rust 侧是 Thumb-2
+    blx     r2
+
+    ldr     r4, =__irq_frame_sp
+    ldr     r4, [r4]                    @ 取回现场指针
+    cps     #0x12                       @ 回 IRQ 模式
+    mov     sp, r4
+    pop     {r0, lr}                    @ r0 = spsr, lr = 返回地址
+    msr     spsr_cxsf, r0
+    pop     {r0-r12}                    @ 恢复全部通用寄存器
+    movs    pc, lr                      @ 恢复 CPSR 并返回被中断的代码
 .balign 64
 .Lfiq_vector:      EXC_ENTRY EXC_FIQ, 4
 
@@ -233,5 +262,11 @@ __aeabi_unwind_cpp_pr1:
 
 // 字面量池
 .ltorg
+
+.section .bss
+.balign 4
+.global __irq_frame_sp
+__irq_frame_sp:
+    .word 0
 
 .end

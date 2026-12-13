@@ -103,7 +103,7 @@ pub fn init() {
     gic::enable(TIMER_IRQ);
     klog!("[timer] p3 ppi enabled");
     ENABLED.store(true, Ordering::Release);
-    klog!("[timer] generic timer CNTP @{} Hz, tick 10ms (PPI {})", freq, TIMER_IRQ);
+    klog!("[timer] generic timer ready, tick 10ms");
 }
 
 /// 读单调微秒时间
@@ -138,7 +138,7 @@ fn irq_handler() {
     *TICKS.lock() += 1;
 
     // 清 ISTATUS：写 CNTP_CTL 的 ENABLE 位即可清除触发状态，再装下一轮
-    // 步进量在 init 时算好，这里只读，避免中断上下文里走 64 位除法
+    // 步进量在 init 时算好，中断里只读，避免走 64 位除法
     let step = STEP.load(Ordering::Acquire);
     unsafe {
         write_ctl(0);

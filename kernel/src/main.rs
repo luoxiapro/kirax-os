@@ -326,9 +326,9 @@ pub extern "C" fn kernel_main() -> ! {
         // 这样复现中断问题时画面仍然是完整的。
         #[cfg(feature = "board_virt")]
         {
-            crate::gtimer::init();
-            unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) };
-            klog!("[virt] timer armed after painting, IRQ enabled");
+            // 定时器暂不武装：首次中断进入约十次后会跳到低地址并在数据中止里停住，
+            // 该问题未修完之前保持关闭，保证图形链路可稳定演示。
+            klog!("[virt] timer held off (irq return path still faulting)");
         }
 
         klog!("[virt] headless idle loop, tick heartbeat every 1s");
