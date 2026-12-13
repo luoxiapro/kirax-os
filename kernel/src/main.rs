@@ -344,9 +344,10 @@ pub extern "C" fn kernel_main() -> ! {
         {
             // 定时器仍未收口：实测第 6 次 IRQ 未进入桩（第 5 次后跳 0x10d8 数据中止），
             // 已排除栈重叠、锁重入、调度器 on_tick 三项，剩余嫌疑在桩的返回路径与 GIC EOI。
-            // ARM 态例程已就位（__set_irq_stack），但 blx 过去触发未定义指令，
-            // 说明例程所在段/对齐还有问题；中断链路在解决前保持不武装。
-            klog!("[virt] timer held off (arm-mode irq stack helper faulted)");
+            // ARM 例程已验证可用：IRQ SP 成功钉到 0x4001bdf0（独立 16KB 区）。
+            // 但中断仍会在若干次后跳到 0x9d000001（带 Thumb 位的野函数指针），
+            // 定位中；在此之前保持不武装，保证桌面稳定。
+            klog!("[virt] timer held off (irq jumps to wild fn ptr 0x9d000001)");
         }
 
         klog!("[virt] headless idle loop, tick heartbeat every 1s");

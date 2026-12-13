@@ -268,13 +268,14 @@ __aeabi_unwind_cpp_pr1:
 // 字面量池
 .ltorg
 
-.section .bss
-.balign 4
-
 // ---------------------------------------------------------------------------
 // ARM 态例程：Thumb 侧的 cps 切模式不生效，切模式必须回到 ARM 指令集做。
+// 必须放在 .text 里（放 .bss 会被清零，跳过去就是执行 0 = 未定义指令）。
 // 调用约定：blx 进来（bit0=0 自动切 ARM），bx lr 返回（lr bit0=1 切回 Thumb）。
 // ---------------------------------------------------------------------------
+.section .text
+.arm
+.balign 4
 .global __set_irq_stack
 .type __set_irq_stack, %function
 __set_irq_stack:
@@ -291,6 +292,8 @@ __get_irq_stack:
     cps     #0x13
     bx      lr
 
+.section .bss
+.balign 4
 .global __irq_frame_sp
 __irq_frame_sp:
     .word 0

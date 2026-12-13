@@ -209,21 +209,6 @@ pub extern "C" fn exception_dispatch(kind: u32, ctx: *mut SavedRegs) -> *mut Sav
             ctx
         }
         EXC_IRQ => {
-            // 临时探针：打印前 10 次中断的被中断现场
-            {
-                use core::sync::atomic::{AtomicU32, Ordering};
-                static N: AtomicU32 = AtomicU32::new(0);
-                let n = N.fetch_add(1, Ordering::Relaxed);
-                if n < 10 {
-                    klog!(
-                        "[irq#{}] pc={:#010x} lr={:#010x} spsr={:#010x}",
-                        n,
-                        ctx_ref.lr_exc,
-                        ctx_ref.r12,
-                        ctx_ref.spsr_exc
-                    );
-                }
-            }
             crate::irq::handle_current_irq();
             ctx
         }
