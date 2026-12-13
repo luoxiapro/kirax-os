@@ -162,40 +162,51 @@ pub fn stroke_rect(x: u32, y: u32, w: u32, h: u32, color: u32) {
     fill_rect(x + w - 1, y, 1, h, color);
 }
 
-/// 在指定位置绘制一个字符（8x16 点阵）
-pub fn draw_char(x: u32, y: u32, ch: u8, color: u32) {
+/// 在指定位置绘制一个字符（变宽点阵），返回该字符的步进宽度
+pub fn draw_char(x: u32, y: u32, ch: u8, color: u32) -> u32 {
     let idx = if ch >= font8x16::FIRST_CHAR && ch <= 126 {
         (ch - font8x16::FIRST_CHAR) as usize
     } else {
-        0
+        (b'?' as u8 - font8x16::FIRST_CHAR) as usize
     };
     let glyph = &font8x16::GLYPHS[idx];
+    let adv = font8x16::ADVANCE[idx] as u32;
+
     for row in 0..font8x16::GLYPH_H {
         let bits = glyph[row as usize];
         if bits == 0 {
             continue;
         }
-        for col in 0..8u32 {
-            if bits & (1 << (7 - col)) != 0 {
+        for col in 0..adv {
+            if bits & (1 << (15 - col)) != 0 {
                 put_pixel(x + col, y + row, color);
             }
         }
     }
+    adv
 }
 
-/// 绘制字符串，返回绘制完成后的 x 坐标。字形步进 8 像素。
+/// 绘制字符串，返回绘制完成后的 x 坐标
 pub fn draw_str(x: u32, y: u32, text: &str, color: u32) -> u32 {
     let mut cx = x;
     for b in text.bytes() {
-        draw_char(cx, y, b, color);
-        cx += font8x16::GLYPH_W;
+        cx += draw_char(cx, y, b, color);
     }
     cx
 }
 
 /// 文字宽度（像素）
 pub fn text_width(text: &str) -> u32 {
-    text.len() as u32 * font8x16::GLYPH_W
+    let mut w = 0u32;
+    for b in text.bytes() {
+        let idx = if b >= font8x16::FIRST_CHAR && b <= 126 {
+            (b - font8x16::FIRST_CHAR) as usize
+        } else {
+            (b'?' as u8 - font8x16::FIRST_CHAR) as usize
+        };
+        w += font8x16::ADVANCE[idx] as u32;
+    }
+    w
 }
 
 // ---------------------------------------------------------------------------
