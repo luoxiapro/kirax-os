@@ -173,17 +173,23 @@ secondary_entry:
 //   stmdb {r0-r12}    保存普通寄存器
 //   rfeia sp!         从 SVC 栈恢复 PC/CPSR（返回被中断的上下文）
 .macro EXC_ENTRY kind, adjust
-    sub lr, lr, #\adjust                // 修正返回地址（IRQ/-4, DABT/-8, SVC/0）
-    srsdb sp!, #0x13                    // [sp_svc]  ← lr_exc; [sp_svc+4] ← spsr_exc
-    cps #0x13                           // 切换到 SVC 模式
-    stmdb sp!, {r0-r12}                 // 保存 r0..r12（52 字节）
-    mov r0, #\kind                      // r0 = 异常类型（C 签名第一个参数）
-    mov r1, sp                          // r1 = 现场指针
-    ldr r2, =exception_dispatch         // Rust: fn(kind, ctx)
-    orr r2, r2, #1                      // Rust 侧是 Thumb-2，必须带状态位
-    blx r2
-    ldmia sp!, {r0-r12}                 // 恢复 r0..r12
-    rfeia sp!                           // PC←[sp], CPSR←[sp+4]，返回
+    @ 显式建帧：60 字节 = r0..r12(52) + lr_exc(4) + spsr_exc(4)
+    @ 全程在异常自身的模式与栈上完成，不做 cps 切模式，避免 SRS 在
+    @ "目标模式 != 当前模式" 时 writeback 未定义导致帧被拆到两个栈。
+    sub   lr, lr, #\adjust              @ 修正返回地址（IRQ/-4, DABT/-8, SVC/0）
+    sub   sp, sp, #60
+    stmia sp, {r0-r12}                  @ ctx[0..12] = r0..r12
+    mrs   r12, spsr                     @ r12 已入库，可当暂存
+    str   r12, [sp, #56]                @ ctx[14] = spsr_exc
+    str   lr,  [sp, #52]                @ ctx[13] = lr_exc
+    mov   r0, #\kind
+    mov   r1, sp
+    ldr   r2, =exception_dispatch
+    orr   r2, r2, #1
+    blx   r2
+    ldmia sp, {r0-r12}
+    add   sp, sp, #52
+    rfeia sp!                           @ PC←lr_exc, CPSR←spsr_exc
 .endm
 
 // 异常类型编号（与 kernel/src/exception.rs 保持一致）
@@ -215,21 +221,21 @@ secondary_entry:
     b .
 .balign 64
 .Lirq_vector:
-    @ 经典 SRSDB/RFEIA 配对：硬件保证 SPSR/LR 的存取与模式切换，
-    @ 压栈顺序恰好等于 SavedRegs 的 [r0..r12][lr_exc][spsr_exc]
-    sub     lr, lr, #4
-    srsdb   sp!, #0x13                  @ lr_irq, spsr_irq 落到 SVC 栈
-    cps     #0x13                       @ 切 SVC（I 位仍是屏蔽状态）
-    push    {r0-r12}                    @ 通用寄存器压在其下方
-
-    mov     r1, sp                      @ ctx = 帧指针
-    mov     r0, #4                      @ kind = EXC_IRQ
-    ldr     r2, =exception_dispatch
-    orr     r2, r2, #1
-    blx     r2
-
-    pop     {r0-r12}
-    rfeia   sp!                         @ 恢复 PC 与 CPSR，原子返回
+    @ 与 EXC_ENTRY 相同的显式建帧，跑在 IRQ 模式自己的栈上
+    sub   lr, lr, #4
+    sub   sp, sp, #60
+    stmia sp, {r0-r12}
+    mrs   r12, spsr
+    str   r12, [sp, #56]
+    str   lr,  [sp, #52]
+    mov   r0, #4                        @ kind = EXC_IRQ
+    mov   r1, sp
+    ldr   r2, =exception_dispatch
+    orr   r2, r2, #1
+    blx   r2
+    ldmia sp, {r0-r12}
+    add   sp, sp, #52
+    rfeia sp!                           @ 原子返回被中断的上下文
 .balign 64
 .Lfiq_vector:      EXC_ENTRY EXC_FIQ, 4
 

@@ -305,6 +305,39 @@ const COLOR_WHITE: u32 = 0x00FF_FFFF;
 const COLOR_CLOSE: u32 = 0x00C4_2B1C;
 
 /// 画一张桌面样张：渐变壁纸 + 任务栏 + 开始按钮 + 一个三键窗口
+/// 只重画任务栏右下角的时钟区。
+/// 由定时器 tick 驱动，用来直观看中断是否在正常推进。
+/// secs: 开机秒数；ticks: 10ms tick 计数
+pub fn paint_clock(secs: u64, ticks: u64) {
+    let bar_y = FB_H - 48;
+    fill_rect(FB_W - 152, bar_y + 2, 148, 44, COLOR_TASKBAR);
+
+    // 第一行 mm:ss（按开机时长）
+    let (mm, ss) = (((secs / 60) % 100) as u8, (secs % 60) as u8);
+    let mut t = [b'0'; 5];
+    t[0] = b'0' + mm / 10;
+    t[1] = b'0' + mm % 10;
+    t[2] = b':';
+    t[3] = b'0' + ss / 10;
+    t[4] = b'0' + ss % 10;
+    if let Ok(s) = core::str::from_utf8(&t) {
+        draw_str(FB_W - 132, bar_y + 8, s, 0x00E6_E9EE);
+    }
+
+    // 第二行 tick 计数，六位右对齐
+    let mut u = [b'0'; 6];
+    let mut v = ticks % 1_000_000;
+    let mut i = 6;
+    while i > 0 {
+        i -= 1;
+        u[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    if let Ok(s) = core::str::from_utf8(&u) {
+        draw_str(FB_W - 132, bar_y + 26, s, 0x009A_A3AE);
+    }
+}
+
 pub fn paint_desktop() {
     // 壁纸：竖直渐变，每 4 行一个色阶，避免逐行插值开销
     let mut y = 0u32;

@@ -16,6 +16,9 @@ mod virt_backend {
     use crate::sync::SpinLock;
 
     /// 处理表（virt 用 GIC 中断号，覆盖 0..63 足够 PPI + 常用 SPI）
+    #[no_mangle]
+    pub static STAGE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
     static HANDLERS: SpinLock<[Option<IrqHandler>; 64]> = SpinLock::new([None; 64]);
 
     pub fn init() {
@@ -63,8 +66,14 @@ mod virt_backend {
     }
 
     pub fn handle_current_irq() {
-        // 一次 IRQ 可能排队多个源，循环应答直到无待处理（IAR 返回伪中断）
-        while let Some(id) = crate::gic::ack() {
+        use core::sync::atomic::Ordering::Relaxed;
+        // 一次 IRQ 可能排队多个源：循环应答直到 IAR 返回伪中断（1023）
+        loop {
+            let id = match crate::gic::ack() {
+                Some(v) => v,
+                None => break, // 伪中断，本次 IRQ 处理完
+            };
+            STAGE.store(0x100 | id, Relaxed);
             {
                 let handlers = HANDLERS.lock();
                 let h = handlers[id as usize];
@@ -75,6 +84,7 @@ mod virt_backend {
                 }
             }
             crate::gic::eoi(id);
+            STAGE.store(0x300 | id, Relaxed);
         }
     }
 }
@@ -199,7 +209,12 @@ mod raspi_backend {
 }
 
 #[cfg(feature = "board_virt")]
-pub use virt_backend::{disable_gpu_irq, enable_gpu_irq, handle_current_irq, init, register_handler};
+pub use virt_backend::{disable_gpu_irq, enable_gpu_irq, handle_current_irq, init, register_handler, STAGE};
+
+/// 中断推进到哪一阶段（主线程读，兼作保活）
+pub fn stage() -> u32 {
+    STAGE.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 #[cfg(not(feature = "board_virt"))]
 pub use raspi_backend::{disable_gpu_irq, enable_gpu_irq, handle_current_irq, init, register_handler};

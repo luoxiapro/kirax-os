@@ -346,7 +346,15 @@ pub extern "C" fn kernel_main() -> ! {
             // 已排除栈重叠、锁重入、调度器 on_tick 三项，剩余嫌疑在桩的返回路径与 GIC EOI。
             // 定时器 IRQ 仍在收口：中断能进入、帧已正确，但处理完返回后主线程停滞。
             // 在此之前不武装，改用 CNTPCT 直接读计数器驱动心跳，保证可演示。
-            klog!("[virt] timer not armed (irq post-return stall wip)");
+            unsafe {
+                let want = (&__irq_stack_top as *const u8) as u32;
+                __set_irq_stack(want);
+                let got = __get_irq_stack();
+                klog!("[virt] irq stack = {:#x} want {:#x}", got, want);
+            }
+            crate::gtimer::init();
+            unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)); }
+            klog!("[virt] timer armed");
         }
 
         klog!("[virt] alive probe: 500ms cadence via CNTPCT, no irq dependency");
@@ -355,7 +363,11 @@ pub extern "C" fn kernel_main() -> ! {
             let us = timer::time_us();
             if us >= next_us {
                 next_us = us + 500_000;
-                klog!("[virt] alive {} us ticks {}", us, timer::ticks());
+                {
+                    let ticks = timer::ticks();
+                    klog!("[virt] alive {} us ticks {} stage {:#x}", us, ticks, crate::irq::stage());
+                    ramfb::paint_clock(ticks / 100, ticks);
+                }
             }
             core::hint::spin_loop();
         }
