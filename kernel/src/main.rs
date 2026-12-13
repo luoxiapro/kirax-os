@@ -367,17 +367,20 @@ pub extern "C" fn kernel_main() -> ! {
         let mut next_us = 500_000u64;
         loop {
             let us = timer::time_us();
+
+            // 输入每轮都轮询，否则鼠标会被 500ms 心跳节流成慢动作
+            let keys = vinput::poll();
+            if keys > 0 {
+                let lk = vinput::LAST_KEY.load(core::sync::atomic::Ordering::Relaxed);
+                klog!("[input] key code={} value={}", lk >> 16, lk & 0xFFFF);
+            }
+
             if us >= next_us {
                 next_us = us + 500_000;
                 {
-                    let keys = vinput::poll();
-                    if keys > 0 {
-                        let lk = vinput::LAST_KEY.load(core::sync::atomic::Ordering::Relaxed);
-                        klog!("[input] key code={} value={}", lk >> 16, lk & 0xFFFF);
-                    }
                     let ticks = timer::ticks();
                     klog!("[virt] alive {} us ticks {} stage {:#x}", us, ticks, crate::irq::stage());
-                    ramfb::paint_clock(ticks / 100, ticks);
+                    ramfb::refresh_clock_and_window(ticks / 100, ticks);
                 }
             }
             core::hint::spin_loop();

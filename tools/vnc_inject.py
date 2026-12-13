@@ -54,11 +54,64 @@ def pointer_event(s, mask, x, y):
     s.sendall(struct.pack(">BBHH", 5, mask, x, y))
 
 
+def do_drag(s, w, h):
+    """把光标移到标题栏，按住左键拖到右下，再松开"""
+    x0, y0 = 400, 132
+    # 分几步走过去，让 QEMU 把绝对坐标换算成相对位移逐个下发
+    for x, y in [(460, 260), (400, 180), (400, 132)]:
+        pointer_event(s, 0, x, y)
+        time.sleep(0.9)
+    # 再补一次同点事件把 QEMU 的输入队列冲干净，然后等光标真正落位
+    time.sleep(1.0)
+    pointer_event(s, 0, x0, y0)
+    time.sleep(1.5)
+    pointer_event(s, 1, x0, y0)          # 左键按下
+    time.sleep(0.9)
+    for x, y in [(470, 190), (560, 260), (650, 330), (720, 390)]:
+        pointer_event(s, 1, x, y)        # 拖动中保持左键
+        time.sleep(0.9)
+    pointer_event(s, 0, 720, 390)        # 松开
+    time.sleep(0.9)
+    print("drag done: (400,132) -> (720,390)")
+
+
+def do_move_window(s, w, h):
+    """按 Tab 进入移动窗口模式，再拖鼠标把窗口挪走，最后关掉模式"""
+    key_event(s, 0xFF09, True)      # Tab
+    time.sleep(0.2)
+    key_event(s, 0xFF09, False)
+    time.sleep(0.9)
+    cx, cy = w // 2, h // 2
+    pointer_event(s, 0, cx, cy)
+    time.sleep(0.8)
+    for fx, fy in [(0.545, 0.545), (0.58, 0.58)]:
+        pointer_event(s, 0, int(w * fx), int(h * fy))
+        time.sleep(0.8)
+    key_event(s, 0xFF09, True)      # Tab 关闭
+    time.sleep(0.2)
+    key_event(s, 0xFF09, False)
+    time.sleep(0.6)
+    print("window moved by pointer")
+
+
 def main():
     host = "127.0.0.1"
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5950
+    mode = sys.argv[2] if len(sys.argv) > 2 else "keys"
     s = socket.create_connection((host, port), timeout=10)
     w, h = handshake(s)
+
+    if mode == "movewin":
+        do_move_window(s, w, h)
+        time.sleep(0.8)
+        s.close()
+        return
+
+    if mode == "drag":
+        do_drag(s, w, h)
+        time.sleep(0.8)
+        s.close()
+        return
 
     # 1) 鼠标：从中心出发，分几步走到右下
     cx, cy = w // 2, h // 2

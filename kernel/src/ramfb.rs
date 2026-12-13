@@ -25,6 +25,7 @@
 //! `size(4) + select(2) + reserved(2) + name(56)`。
 
 use core::ptr;
+use core::sync::atomic::{AtomicI32, Ordering};
 use crate::font8x16;
 
 /// fw_cfg MMIO 基址（QEMU virt 固定）
@@ -425,7 +426,7 @@ pub fn cursor_redraw() {
     }
 }
 
-pub fn paint_desktop() {
+fn paint_chrome() {
     // 壁纸：竖直渐变，每 4 行一个色阶，避免逐行插值开销
     let mut y = 0u32;
     while y < FB_H {
@@ -462,12 +463,20 @@ pub fn paint_desktop() {
     draw_str(FB_W - 132, bar_y + 8, "23:48", 0x00E6_E9EE);
     draw_str(FB_W - 132, bar_y + 26, "2026/12/12", 0x009A_A3AE);
 
+}
+
+pub static WIN_X: AtomicI32 = AtomicI32::new(192);
+pub static WIN_Y: AtomicI32 = AtomicI32::new(120);
+pub const WIN_W: u32 = 640;
+pub const WIN_H: u32 = 400;
+pub const TITLE_H: u32 = 32;
+
+/// 画一个窗口（标题栏 + 三键 + 资源管理器内容），坐标由调用者给
+pub fn draw_window(wx: u32, wy: u32) {
     // 窗口
-    let wx = 192u32;
-    let wy = 120u32;
-    let ww = 640u32;
-    let wh = 400u32;
-    let title_h = 32u32;
+    let ww = WIN_W;
+    let wh = WIN_H;
+    let title_h = TITLE_H;
 
     // 阴影（简单的偏移深色块）
     fill_rect(wx + 8, wy + 8, ww, wh, 0x0012_1A22);
@@ -536,6 +545,48 @@ pub fn paint_desktop() {
         }
         i += 1;
     }
+}
+
+/// 命中测试：坐标是否落在当前窗口的标题栏上
+pub fn titlebar_hit(x: i32, y: i32) -> bool {
+    let wx = WIN_X.load(Ordering::Relaxed);
+    let wy = WIN_Y.load(Ordering::Relaxed);
+    x >= wx
+        && x < wx + WIN_W as i32
+        && y >= wy
+        && y < wy + TITLE_H as i32
+}
+
+/// 整屏重画：壁纸 + 任务栏 + 窗口（按当前坐标） + 光标
+/// 拖动窗口时用这个，先把光标备份作废，避免用旧背景还原
+pub fn paint_scene() {
+    unsafe {
+        CUR_OX = -1;
+    }
+    paint_chrome();
+    draw_window(
+        WIN_X.load(Ordering::Relaxed) as u32,
+        WIN_Y.load(Ordering::Relaxed) as u32,
+    );
+    cursor_redraw();
+}
+
+/// 时钟 + 窗口一起重画：窗口必须压在任务栏时钟之上，
+/// 否则窗口挪到右下角时会被时钟文字盖住
+pub fn refresh_clock_and_window(secs: u64, ticks: u64) {
+    paint_clock(secs, ticks);
+    draw_window(
+        WIN_X.load(Ordering::Relaxed) as u32,
+        WIN_Y.load(Ordering::Relaxed) as u32,
+    );
+    unsafe {
+        CUR_OX = -1;
+    }
+    cursor_redraw();
+}
+
+pub fn paint_desktop() {
+    paint_scene();
 }
 
 #[inline]

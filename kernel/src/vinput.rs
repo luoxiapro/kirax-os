@@ -138,6 +138,13 @@ pub static LAST_KEY: AtomicU32 = AtomicU32::new(0);
 pub static KEY_COUNT: AtomicU32 = AtomicU32::new(0);
 /// 是否已经接到设备
 pub static READY: AtomicBool = AtomicBool::new(false);
+/// 左键是否按下、是否正在拖窗口，以及按下点相对窗口原点的偏移
+pub static DRAGGING: AtomicBool = AtomicBool::new(false);
+/// Tab 切换的「移动窗口」模式：开着的时候鼠标移动直接搬窗口，
+/// 不依赖能否精确点在标题栏上（VNC 的相对指针会漂）
+pub static MOVE_MODE: AtomicBool = AtomicBool::new(false);
+static GRAB_DX: AtomicI32 = AtomicI32::new(0);
+static GRAB_DY: AtomicI32 = AtomicI32::new(0);
 
 fn mmio_r(base: usize, off: usize) -> u32 {
     unsafe { core::ptr::read_volatile((base + off) as *const u32) }
@@ -354,6 +361,13 @@ unsafe fn drain(d: &mut Dev, mut on_event: impl FnMut(u16, u16, u32)) {
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_REL: u16 = 2;
+const EV_ABS: u16 = 3;
+/// QEMU virtio-tablet 的绝对坐标量程
+const ABS_MAX: i32 = 0x7fff;
+/// Linux input 的左键码
+const BTN_LEFT: u16 = 0x110;
+/// KEY_TAB：切换「移动窗口」模式
+const KEY_TAB: u16 = 15;
 
 /// 轮询键盘与鼠标，返回本次处理的按键数（用于决定是否重画）
 pub fn poll() -> u32 {
@@ -368,6 +382,11 @@ pub fn poll() -> u32 {
             drain(d, |ty, code, val| {
                 if ty == EV_KEY {
                     LAST_KEY.store(((code as u32) << 16) | (val & 0xFFFF), Ordering::Relaxed);
+                    if val == 1 && code == KEY_TAB {
+                        let on = !MOVE_MODE.load(Ordering::Relaxed);
+                        MOVE_MODE.store(on, Ordering::Relaxed);
+                        crate::klog!("[wm] move mode {}", if on { "on" } else { "off" });
+                    }
                     if val == 1 {
                         KEY_COUNT.fetch_add(1, Ordering::Relaxed);
                         keys += 1;
@@ -378,6 +397,69 @@ pub fn poll() -> u32 {
 
         if let Some(d) = (&raw mut MOUSE).as_mut().and_then(|o| o.as_mut()) {
             drain(d, |ty, code, val| {
+                // 左键：按下时若命中标题栏就开始拖
+                if ty == EV_KEY && code == BTN_LEFT {
+                    let (cx, cy) = (
+                        CURSOR_X.load(Ordering::Relaxed),
+                        CURSOR_Y.load(Ordering::Relaxed),
+                    );
+                    if val == 1 {
+                        if crate::ramfb::titlebar_hit(cx, cy) {
+                            GRAB_DX.store(cx - crate::ramfb::WIN_X.load(Ordering::Relaxed), Ordering::Relaxed);
+                            GRAB_DY.store(cy - crate::ramfb::WIN_Y.load(Ordering::Relaxed), Ordering::Relaxed);
+                            DRAGGING.store(true, Ordering::Relaxed);
+                            crate::klog!("[wm] grab titlebar at ({}, {})", cx, cy);
+                        } else {
+                            crate::klog!("[wm] click at ({}, {}) - not titlebar", cx, cy);
+                        }
+                    } else if val == 0 {
+                        if DRAGGING.load(Ordering::Relaxed) || MOVE_MODE.load(Ordering::Relaxed) {
+                            DRAGGING.store(false, Ordering::Relaxed);
+                            crate::klog!(
+                                "[wm] drop at ({}, {})",
+                                crate::ramfb::WIN_X.load(Ordering::Relaxed),
+                                crate::ramfb::WIN_Y.load(Ordering::Relaxed)
+                            );
+                        }
+                    }
+                }
+
+                // 绝对指针（virtio-tablet）：直接按量程换算成屏幕坐标，没有累积漂移
+                if ty == EV_ABS {
+                    let (w, h) = (
+                        crate::ramfb::FB_W as i32,
+                        crate::ramfb::FB_H as i32,
+                    );
+                    let mut moved = false;
+                    match code {
+                        0 => {
+                            let v = (val as i32).clamp(0, ABS_MAX);
+                            CURSOR_X.store(v * (w - 1) / ABS_MAX, Ordering::Relaxed);
+                            moved = true;
+                        }
+                        1 => {
+                            let v = (val as i32).clamp(0, ABS_MAX);
+                            CURSOR_Y.store(v * (h - 1) / ABS_MAX, Ordering::Relaxed);
+                            moved = true;
+                        }
+                        _ => {}
+                    }
+                    if moved {
+                        if DRAGGING.load(Ordering::Relaxed) || MOVE_MODE.load(Ordering::Relaxed) {
+                            let nx = CURSOR_X.load(Ordering::Relaxed) - GRAB_DX.load(Ordering::Relaxed);
+                            let ny = CURSOR_Y.load(Ordering::Relaxed) - GRAB_DY.load(Ordering::Relaxed);
+                            // 夹住位置：标题栏始终留在屏幕内，避免拖丢
+                            let maxx = crate::ramfb::FB_W as i32 - 160;
+                            let maxy = crate::ramfb::FB_H as i32 - crate::ramfb::TITLE_H as i32 - 60;
+                            crate::ramfb::WIN_X.store(nx.clamp(0, maxx), Ordering::Relaxed);
+                            crate::ramfb::WIN_Y.store(ny.clamp(0, maxy), Ordering::Relaxed);
+                            crate::ramfb::paint_scene();
+                        } else {
+                            crate::ramfb::cursor_redraw();
+                        }
+                    }
+                }
+
                 if ty == EV_REL {
                     let (dx, dy) = match code {
                         0 => (val as i32, 0), // REL_X
@@ -402,7 +484,19 @@ pub fn poll() -> u32 {
                         }
                         CURSOR_X.store(x, Ordering::Relaxed);
                         CURSOR_Y.store(y, Ordering::Relaxed);
-                        crate::ramfb::cursor_redraw();
+
+                        if DRAGGING.load(Ordering::Relaxed) || MOVE_MODE.load(Ordering::Relaxed) {
+                            let nx = x - GRAB_DX.load(Ordering::Relaxed);
+                            let ny = y - GRAB_DY.load(Ordering::Relaxed);
+                            // 夹住位置：标题栏始终留在屏幕内，避免拖丢
+                            let maxx = crate::ramfb::FB_W as i32 - 160;
+                            let maxy = crate::ramfb::FB_H as i32 - crate::ramfb::TITLE_H as i32 - 60;
+                            crate::ramfb::WIN_X.store(nx.clamp(0, maxx), Ordering::Relaxed);
+                            crate::ramfb::WIN_Y.store(ny.clamp(0, maxy), Ordering::Relaxed);
+                            crate::ramfb::paint_scene();
+                        } else {
+                            crate::ramfb::cursor_redraw();
+                        }
                     }
                 }
             });
