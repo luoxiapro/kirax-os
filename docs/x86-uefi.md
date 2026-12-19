@@ -43,9 +43,37 @@ What works in the VM:
 The drawing layer renders into an off-screen shadow buffer and copies it out in
 one pass, so partial updates (clock, cursor) stay cheap.
 
-Still firmware owned on x86: GDT, IDT and page tables are the ones OVMF left
-behind. They are perfectly usable, but a kernel needs its own, so that is the
-next piece of work.
+## Milestone 3: our own CPU tables
+
+The firmware's GDT, IDT and page tables are gone. What runs now:
+
+- GDT loaded from `load_gdt64` in assembly: null, 64-bit code at 0x08, flat data
+  at 0x10, then a far return to reload CS. No TSS yet, because every interrupt
+  arrives in ring 0.
+- IDT with 256 entries, 32 exception stubs and vector 32 for the timer. Stubs put
+  the vector in `edi` and jump to a common Rust handler, which reports the vector
+  on the serial port, paints the screen dark red and halts. A bug that used to
+  end in a silent triple fault is now visible.
+- Page tables built in `.bss`: PML4 -> one PDPT -> four PDs, flat identity map of
+  0..4G using 2M pages. The 3G..4G window (framebuffer, APIC, IOAPIC) is mapped
+  with PCD|PWT so MMIO writes are not cached. `CR3` is switched after the tables
+  are filled, and the runtime services still work because everything they touch
+  stays identity mapped.
+- Interrupts: IOAPIC redirection entries are all masked first, then GSI2 (ISA
+  IRQ0, the PIT) is routed to vector 32. The PIT is programmed to 100Hz. The
+  handler sends an APIC EOI, counts ticks, and every 100 ticks recomputes the
+  taskbar clock from the boot time captured before the switch.
+
+Two traps worth remembering, both caught by the serial trace:
+
+1. `lidt` wants a packed 10 byte descriptor. A plain `#[repr(C)]` struct pads
+   `base` to offset 8 and the CPU reads zeros, so the first interrupt jumps to
+   address 0 and triple faults.
+2. `isr3 as usize` on a `static u8` reads the byte, not the address. Handler
+   gates have to be built from `core::ptr::addr_of!(isr3)`.
+
+Still polling: PS/2. Interrupt driven input needs IRQ1/IRQ12 routed through the
+IOAPIC and a ring buffer, which is the next step.
 
 ## What is next on x86
 

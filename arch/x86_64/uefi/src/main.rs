@@ -770,23 +770,384 @@ fn on_mouse(dx: i32, dy: i32, left: bool) {
     }
 }
 
-fn now_string() -> [u8; 8] {
+fn clock_seconds() -> u64 {
     unsafe {
         let mut t = EfiTime::default();
         let rt = (*ST).runtime_services as *mut RuntimeServices;
         let get: GetTime = core::mem::transmute((*rt).get_time);
-        let st = get(&mut t, core::ptr::null_mut());
-        if st != 0 {
-            return *b"--:--:--";
+        if get(&mut t, core::ptr::null_mut()) != 0 {
+            return 0;
         }
+        (t.hour as u64) * 3600 + (t.minute as u64) * 60 + t.second as u64
+    }
+}
+
+fn now_string() -> [u8; 8] {
+    unsafe {
+        let secs = if BASE_SECONDS == 0 {
+            clock_seconds()
+        } else {
+            (BASE_SECONDS + TICKS / 100) % 86_400
+        };
         let mut out = *b"00:00:00";
-        out[0] = b'0' + (t.hour / 10) % 10;
-        out[1] = b'0' + t.hour % 10;
-        out[3] = b'0' + (t.minute / 10) % 10;
-        out[4] = b'0' + t.minute % 10;
-        out[6] = b'0' + (t.second / 10) % 10;
-        out[7] = b'0' + t.second % 10;
+        out[0] = b'0' + ((secs / 3600) / 10) as u8;
+        out[1] = b'0' + ((secs / 3600) % 10) as u8;
+        out[3] = b'0' + ((secs / 60) % 60 / 10) as u8;
+        out[4] = b'0' + ((secs / 60) % 60 % 10) as u8;
+        out[6] = b'0' + (secs % 60 / 10) as u8;
+        out[7] = b'0' + (secs % 60 % 10) as u8;
         out
+    }
+}
+
+
+// ---------------- 自有 GDT / IDT / 页表 / APIC ----------------
+//
+// 固件留下的表能用，但内核不能永远借别人的。这里换成自己的一整套：
+// 平铺身份映射 0..4G（2M 大页），MMIO 区改成非缓存；GDT 自己装；
+// 中断走 IOAPIC + PIT，100Hz 的 tick 用来走时钟。
+
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global load_gdt64
+load_gdt64:
+    lgdt gdtr_desc(%rip)
+    pushq $0x08
+    leaq 1f(%rip), %rax
+    pushq %rax
+    lretq
+1:
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    movw %ax, %fs
+    movw %ax, %gs
+    ret
+
+    .align 8
+gdt_table:
+    .quad 0
+    .quad 0x00AF9A000000FFFF
+    .quad 0x00CF92000000FFFF
+gdt_end:
+gdtr_desc:
+    .word gdt_end - gdt_table - 1
+    .quad gdt_table
+
+    .macro ISR n
+    .global isr\n
+isr\n:
+    movl $\n, %edi
+    jmp isr_common
+    .endm
+
+    ISR 0
+    ISR 1
+    ISR 2
+    ISR 3
+    ISR 4
+    ISR 5
+    ISR 6
+    ISR 7
+    ISR 8
+    ISR 9
+    ISR 10
+    ISR 11
+    ISR 12
+    ISR 13
+    ISR 14
+    ISR 15
+    ISR 16
+    ISR 17
+    ISR 18
+    ISR 19
+    ISR 20
+    ISR 21
+    ISR 22
+    ISR 23
+    ISR 24
+    ISR 25
+    ISR 26
+    ISR 27
+    ISR 28
+    ISR 29
+    ISR 30
+    ISR 31
+
+isr_common:
+    and $-16, %rsp
+    call exception_halt
+2:
+    cli
+    hlt
+    jmp 2b
+
+    .global isr_timer
+isr_timer:
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    mov %rsp, %rbx
+    and $-16, %rsp
+    call timer_tick
+    mov %rbx, %rsp
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    iretq
+"#,
+    options(att_syntax)
+);
+
+extern "C" {
+    fn load_gdt64();
+    static isr_timer: u8;
+    static isr0: u8;
+}
+
+#[repr(C, align(4096))]
+struct PageTable {
+    entries: [u64; 512],
+}
+
+static mut PML4: PageTable = PageTable { entries: [0; 512] };
+static mut PDPT: PageTable = PageTable { entries: [0; 512] };
+static mut PDS: [PageTable; 4] = [
+    PageTable { entries: [0; 512] },
+    PageTable { entries: [0; 512] },
+    PageTable { entries: [0; 512] },
+    PageTable { entries: [0; 512] },
+];
+
+static mut TICKS: u64 = 0;
+static mut BASE_SECONDS: u64 = 0;
+static mut CLOCK_DIRTY: bool = false;
+
+fn build_page_tables() -> u64 {
+    unsafe {
+        let pml4 = core::ptr::addr_of_mut!(PML4) as u64;
+        let pdpt = core::ptr::addr_of_mut!(PDPT) as u64;
+        let pds = core::ptr::addr_of_mut!(PDS) as u64;
+        PML4.entries[0] = pdpt | 0x3;
+        for i in 0..4usize {
+            let pd = pds + (i as u64) * 4096;
+            PDPT.entries[i] = pd | 0x3;
+            for j in 0..512usize {
+                let phys = (i as u64) * 0x4000_0000 + (j as u64) * 0x20_0000;
+                // 3G..4G 基本是 MMIO（帧缓冲、APIC、IOAPIC），关掉缓存
+                let flags = if i == 3 { 0x9Bu64 } else { 0x83u64 };
+                PDS[i].entries[j] = phys | flags;
+            }
+        }
+        pml4
+    }
+}
+
+fn load_cr3(v: u64) {
+    unsafe { core::arch::asm!("mov cr3, {}", in(reg) v, options(nostack)) }
+}
+
+#[repr(C, packed)]
+struct IdtPtr {
+    limit: u16,
+    base: u64,
+}
+
+static mut IDT: [[u64; 2]; 256] = [[0; 2]; 256];
+
+fn gate(off: u64) -> [u64; 2] {
+    let low = (off & 0xFFFF)
+        | (0x08u64 << 16)
+        | (0x8E00u64 << 32)
+        | (((off >> 16) & 0xFFFF) << 48);
+    let high = (off >> 32) & 0xFFFF_FFFF;
+    [low, high]
+}
+
+fn install_idt() {
+    unsafe {
+        let base = core::ptr::addr_of_mut!(IDT) as *mut u64;
+        let _ = base;
+        // 异常桩在 asm 里是连续排列的，但每个桩长度不定，只能逐个取符号；
+        // 这里用 32 个已知入口：isr0 起每段独立，因此逐个引用。
+        let entries = exceptions_table();
+        for i in 0..32usize {
+            let g = gate(entries[i]);
+            core::ptr::write_volatile(base.add(i * 2), g[0]);
+            core::ptr::write_volatile(base.add(i * 2 + 1), g[1]);
+        }
+        let t = gate(core::ptr::addr_of!(isr_timer) as u64);
+        core::ptr::write_volatile(base.add(32 * 2), t[0]);
+        core::ptr::write_volatile(base.add(32 * 2 + 1), t[1]);
+        let idtr = IdtPtr {
+            limit: (256 * 16 - 1) as u16,
+            base: base as u64,
+        };
+        core::arch::asm!("lidt [{}]", in(reg) &idtr, options(readonly, nostack, preserves_flags));
+    }
+}
+
+fn exceptions_table() -> [u64; 32] {
+    extern "C" {
+        static isr0: u8; static isr1: u8; static isr2: u8; static isr3: u8;
+        static isr4: u8; static isr5: u8; static isr6: u8; static isr7: u8;
+        static isr8: u8; static isr9: u8; static isr10: u8; static isr11: u8;
+        static isr12: u8; static isr13: u8; static isr14: u8; static isr15: u8;
+        static isr16: u8; static isr17: u8; static isr18: u8; static isr19: u8;
+        static isr20: u8; static isr21: u8; static isr22: u8; static isr23: u8;
+        static isr24: u8; static isr25: u8; static isr26: u8; static isr27: u8;
+        static isr28: u8; static isr29: u8; static isr30: u8; static isr31: u8;
+    }
+    unsafe {
+        let a = |p: *const u8| p as u64;
+        [
+            a(core::ptr::addr_of!(isr0)), a(core::ptr::addr_of!(isr1)),
+            a(core::ptr::addr_of!(isr2)), a(core::ptr::addr_of!(isr3)),
+            a(core::ptr::addr_of!(isr4)), a(core::ptr::addr_of!(isr5)),
+            a(core::ptr::addr_of!(isr6)), a(core::ptr::addr_of!(isr7)),
+            a(core::ptr::addr_of!(isr8)), a(core::ptr::addr_of!(isr9)),
+            a(core::ptr::addr_of!(isr10)), a(core::ptr::addr_of!(isr11)),
+            a(core::ptr::addr_of!(isr12)), a(core::ptr::addr_of!(isr13)),
+            a(core::ptr::addr_of!(isr14)), a(core::ptr::addr_of!(isr15)),
+            a(core::ptr::addr_of!(isr16)), a(core::ptr::addr_of!(isr17)),
+            a(core::ptr::addr_of!(isr18)), a(core::ptr::addr_of!(isr19)),
+            a(core::ptr::addr_of!(isr20)), a(core::ptr::addr_of!(isr21)),
+            a(core::ptr::addr_of!(isr22)), a(core::ptr::addr_of!(isr23)),
+            a(core::ptr::addr_of!(isr24)), a(core::ptr::addr_of!(isr25)),
+            a(core::ptr::addr_of!(isr26)), a(core::ptr::addr_of!(isr27)),
+            a(core::ptr::addr_of!(isr28)), a(core::ptr::addr_of!(isr29)),
+            a(core::ptr::addr_of!(isr30)), a(core::ptr::addr_of!(isr31)),
+        ]
+    }
+}
+
+unsafe fn serial_str(s: &str) {
+    for b in s.bytes() {
+        outb(0x3F8, b);
+    }
+}
+
+unsafe fn serial_hex(v: u64) {
+    for i in (0..16).rev() {
+        let d = ((v >> (i * 4)) & 0xF) as u8;
+        outb(0x3F8, if d < 10 { b'0' + d } else { b'a' + d - 10 });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn exception_halt(vector: u64) -> ! {
+    unsafe {
+        serial_str("\n[exc] vector ");
+        serial_hex(vector);
+        serial_str("\n");
+        let base = SCREEN.base;
+        if !base.is_null() {
+            for i in 0..(1024 * 768) / 2 {
+                core::ptr::write_volatile(base.add(i), 0x00A0_0010);
+            }
+        }
+    }
+    loop {
+        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn timer_tick() {
+    unsafe {
+        TICKS += 1;
+        if TICKS % 100 == 0 {
+            let s = now_string();
+            if s != UI.clock {
+                UI.clock = s;
+                CLOCK_DIRTY = true;
+            }
+        }
+        // EOI 给 APIC
+        let apic = apic_base();
+        core::ptr::write_volatile((apic + 0xB0) as *mut u32, 0);
+    }
+}
+
+fn apic_base() -> u64 {
+    unsafe {
+        let lo: u32;
+        let hi: u32;
+        core::arch::asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") lo, out("edx") hi, options(nostack));
+        let v = ((hi as u64) << 32) | lo as u64;
+        v & 0xFFFF_F000
+    }
+}
+
+fn ioapic_read(reg: u32) -> u32 {
+    unsafe {
+        core::ptr::write_volatile(0xFEC0_0000u64 as *mut u32, reg);
+        core::ptr::read_volatile((0xFEC0_0000u64 + 0x10) as *const u32)
+    }
+}
+
+fn ioapic_write(reg: u32, val: u32) {
+    unsafe {
+        core::ptr::write_volatile(0xFEC0_0000u64 as *mut u32, reg);
+        core::ptr::write_volatile((0xFEC0_0000u64 + 0x10) as *mut u32, val);
+    }
+}
+
+fn arch_init() {
+    unsafe {
+        serial_str("\n[arch] gdt");
+        load_gdt64();
+        serial_str(" ok idt");
+        install_idt();
+        serial_str(" ok paging");
+        serial_str(" idt-no-trap paging");
+        let cr3 = build_page_tables();
+        load_cr3(cr3);
+        serial_str(" ok apic");
+
+        // APIC：打开，屏蔽所有 LVT，只留定时器不用（用 PIT）
+        let lo: u32;
+        let hi: u32;
+        core::arch::asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") lo, out("edx") hi, options(nostack));
+        let base = (((hi as u64) << 32) | lo as u64) | 0x800;
+        core::arch::asm!("wrmsr", in("ecx") 0x1Bu32, in("eax") base as u32, in("edx") (base >> 32) as u32, options(nostack));
+        let apic = base & 0xFFFF_F000;
+        core::ptr::write_volatile((apic + 0xF0) as *mut u32, 0x1FF);
+
+        // IOAPIC：PIT 在 GSI2，其余先屏蔽，避免固件留下的重定向乱进
+        let max = (ioapic_read(1) >> 16) & 0xFF;
+        for gsi in 0..=max {
+            let reg = 0x10 + gsi * 2;
+            ioapic_write(reg, 0x0001_0000); // masked
+            ioapic_write(reg + 1, 0);
+        }
+        ioapic_write(0x10 + 2 * 2, 32); // GSI2 -> vector 32
+        ioapic_write(0x10 + 2 * 2 + 1, 0);
+
+        // PIT 通道 0：100Hz
+        outb(0x43, 0x34);
+        outb(0x40, (11932 & 0xFF) as u8);
+        outb(0x40, (11932 >> 8) as u8);
+
+        serial_str(" ok pic sti");
+        core::arch::asm!("sti", options(nomem, nostack));
+        serial_str("\n");
     }
 }
 
@@ -854,6 +1215,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
 
         core::arch::asm!("cli", options(nomem, nostack));
         ps2_init();
+        BASE_SECONDS = clock_seconds();
+        arch_init();
 
         UI.clock = now_string();
         redraw();
@@ -870,15 +1233,12 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
                 core::hint::spin_loop();
             }
 
-            tick += 1;
-            if tick % 50_000 == 0 {
-                let s = now_string();
-                if s != UI.clock {
-                    UI.clock = s;
-                    paint_clock();
-                    blit_rect(SCREEN.w - 112, SCREEN.h - 48, 112, 48);
-                    cursor_draw();
-                }
+            tick = tick.wrapping_add(1);
+            if CLOCK_DIRTY {
+                CLOCK_DIRTY = false;
+                paint_clock();
+                blit_rect(SCREEN.w - 112, SCREEN.h - 48, 112, 48);
+                cursor_draw();
             }
         }
     }
