@@ -800,12 +800,10 @@ pub fn paint_chrome() {
 
     // 开始按钮
     let st_y = bar_y + 10;
+    // 开始按钮：KiraX 自己的 K 标，不使用任何第三方厂商 logo 的四格造型
     fill_rect(12, st_y as u32, 28, 28, COLOR_ACCENT);
-    for i in 0..2 {
-        for j in 0..2 {
-            fill_rect((17 + i * 9) as u32, (st_y + 5 + j * 9) as u32, 7, 7, COLOR_WHITE);
-        }
-    }
+    stroke_rect(12, st_y as u32, 28, 28, 0x0030_8FD0);
+    draw_str(22, (st_y + 6) as u32, "K", COLOR_WHITE);
     // 三个占位按钮
     for i in 0..3 {
         let bx = 56 + i * 40;
