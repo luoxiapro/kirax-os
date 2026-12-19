@@ -35,7 +35,7 @@ const FW_CFG_SELECTOR: usize = FW_CFG_BASE + 0x08;
 const FW_CFG_DMA: usize = FW_CFG_BASE + 0x10;
 
 /// 文件目录条目编号
-const FW_CFG_FILE_DIR: u16 = 0x0019;
+pub(crate) const FW_CFG_FILE_DIR: u16 = 0x0019;
 /// 每个目录条目固定 64 字节
 const DIR_ENTRY_SIZE: usize = 64;
 
@@ -49,13 +49,13 @@ pub const FB_STRIDE: u32 = FB_W * 4;
 // fw_cfg 基础读写
 // ---------------------------------------------------------------------------
 
-fn select(key: u16) {
+pub(crate) fn select(key: u16) {
     unsafe {
         ptr::write_volatile(FW_CFG_SELECTOR as *mut u16, key.to_be());
     }
 }
 
-fn read_u8() -> u8 {
+pub(crate) fn read_u8() -> u8 {
     unsafe { ptr::read_volatile(FW_CFG_DATA as *const u8) }
 }
 
@@ -65,7 +65,7 @@ fn write_u8(v: u8) {
     }
 }
 
-fn read_be32() -> u32 {
+pub(crate) fn read_be32() -> u32 {
     let mut v = 0u32;
     for _ in 0..4 {
         v = (v << 8) | read_u8() as u32;
@@ -73,7 +73,7 @@ fn read_be32() -> u32 {
     v
 }
 
-fn read_be16() -> u16 {
+pub(crate) fn read_be16() -> u16 {
     let mut v = 0u16;
     for _ in 0..2 {
         v = (v << 8) | read_u8() as u16;
@@ -586,28 +586,109 @@ fn draw_title_button(x: i32, y: i32, idx: usize, hover: bool) {
     }
 }
 
-/// 内容区网格：按窗口宽度换行摆放 12 张卡片
+/// 选中的文件下标（-1 表示未选中）
+static SEL: AtomicI32 = AtomicI32::new(-1);
+
+const CARD_W: i32 = 88;
+const CARD_H: i32 = 80;
+const CARD_PITCH_X: i32 = 104;
+const CARD_PITCH_Y: i32 = 86;
+
+fn card_cols(content_w: i32) -> i32 {
+    ((content_w - 24) / CARD_PITCH_X).max(1)
+}
+
+/// 第 i 张卡片的左上角（相对窗口内容区原点）
+fn card_pos(i: usize, ox: i32, oy: i32, cw: i32) -> (i32, i32) {
+    let cols = card_cols(cw);
+    let col = (i as i32) % cols;
+    let row = (i as i32) / cols;
+    (ox + 16 + col * CARD_PITCH_X, oy + 32 + row * CARD_PITCH_Y)
+}
+
+fn fmt_u32(mut v: u32, buf: &mut [u8; 12]) -> &str {
+    let mut n = 0usize;
+    if v == 0 {
+        buf[0] = b'0';
+        n = 1;
+    } else {
+        let mut tmp = [0u8; 12];
+        while v > 0 && n < 12 {
+            tmp[n] = b'0' + (v % 10) as u8;
+            v /= 10;
+            n += 1;
+        }
+        for i in 0..n {
+            buf[i] = tmp[n - 1 - i];
+        }
+    }
+    core::str::from_utf8(&buf[..n]).unwrap_or("?")
+}
+
+/// 内容区网格：文件名来自 KiraFS，读不到目录时退回占位卡片
 fn draw_cards(ox: i32, oy: i32, cw: i32, max_y: i32) {
-    let card_w = 88u32;
-    let card_h = 80u32;
-    let pitch_x = 104i32;
-    let pitch_y = 86i32;
-    let start_x = ox + 16;
-    let start_y = oy + 32;
-    let cols = ((cw - 24) / pitch_x).max(1);
-    for i in 0..12i32 {
-        let col = i % cols;
-        let row = i / cols;
-        let cx = start_x + col * pitch_x;
-        let cy = start_y + row * pitch_y;
-        if cy + card_h as i32 > max_y {
+    let n = crate::kfs::count();
+    let total = if n > 0 { n } else { 12 };
+    let sel = SEL.load(Ordering::Relaxed);
+
+    for i in 0..total {
+        let (cx, cy) = card_pos(i, ox, oy, cw);
+        if cy + CARD_H > max_y {
             break;
         }
-        fill_rect(cx as u32, cy as u32, card_w, card_h, 0x00D9_DFE7);
-        stroke_rect(cx as u32, cy as u32, card_w, card_h, 0x00C2_C9D4);
-        fill_rect((cx + 10) as u32, (cy + 10) as u32, card_w - 20, 38, 0x00C6_CFDB);
-        fill_rect((cx + 10) as u32, (cy + 56) as u32, (card_w - 20) / 2 + 8, 6, 0x00B4_BECD);
+        let selected = sel == i as i32;
+        fill_rect(cx as u32, cy as u32, CARD_W as u32, CARD_H as u32, 0x00D9_DFE7);
+        stroke_rect(
+            cx as u32,
+            cy as u32,
+            CARD_W as u32,
+            CARD_H as u32,
+            if selected { COLOR_ACCENT } else { 0x00C2_C9D4 },
+        );
+        if selected {
+            stroke_rect((cx + 1) as u32, (cy + 1) as u32, (CARD_W - 2) as u32, (CARD_H - 2) as u32, COLOR_ACCENT);
+        }
+        fill_rect((cx + 10) as u32, (cy + 8) as u32, (CARD_W - 20) as u32, 36, 0x00C6_CFDB);
+
+        if let Some(e) = crate::kfs::entry(i) {
+            let name = e.name_str();
+            let mut shown = name;
+            if shown.len() > 10 {
+                shown = &shown[..10];
+            }
+            draw_str((cx + 6) as u32, (cy + 48) as u32, shown, 0x0020_2833);
+            let mut buf = [0u8; 12];
+            draw_str((cx + 6) as u32, (cy + 62) as u32, fmt_u32(e.size, &mut buf), 0x0058_6472);
+        }
     }
+}
+
+/// 光标是否落在某张卡片上
+pub fn hit_card(px: i32, py: i32) -> Option<usize> {
+    let (wx, wy, ww, wh) = window_geom()?;
+    let ox = wx + SIDEBAR_W;
+    let oy = wy + TITLE_H;
+    let cw = ww - SIDEBAR_W;
+    let n = crate::kfs::count();
+    let total = if n > 0 { n } else { 12 };
+    for i in 0..total {
+        let (cx, cy) = card_pos(i, ox, oy, cw);
+        if cy + CARD_H > wy + wh - 8 {
+            break;
+        }
+        if px >= cx && px < cx + CARD_W && py >= cy && py < cy + CARD_H {
+            return Some(i);
+        }
+    }
+    None
+}
+
+pub fn press_card(i: usize) {
+    SEL.store(i as i32, Ordering::Relaxed);
+}
+
+pub fn selected() -> i32 {
+    SEL.load(Ordering::Relaxed)
 }
 
 /// 画窗口本体（标题栏 + 侧栏 + 内容区）
@@ -644,8 +725,64 @@ pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
     // 内容区
     let content_x = x + SIDEBAR_W;
     let content_w = w - SIDEBAR_W;
-    draw_str((content_x + 16) as u32, (body_y + 10) as u32, "Pictures (12)", 0x0020_2833);
-    draw_cards(content_x, body_y, content_w, y + h - 8);
+    let n = crate::kfs::count();
+    let mut hdr = [0u8; 24];
+    let label = if n > 0 { "KiraFS" } else { "Pictures" };
+    let hl = label.len();
+    hdr[..hl].copy_from_slice(label.as_bytes());
+    hdr[hl] = b' ';
+    hdr[hl + 1] = b'(';
+    let mut num = [0u8; 12];
+    let ns = fmt_u32(n as u32, &mut num);
+    let mut w = hl + 2;
+    for b in ns.as_bytes() {
+        hdr[w] = *b;
+        w += 1;
+    }
+    hdr[w] = b')';
+    w += 1;
+    let header = core::str::from_utf8(&hdr[..w]).unwrap_or("Files");
+    draw_str((content_x + 16) as u32, (body_y + 10) as u32, header, 0x0020_2833);
+
+    // 状态条：显示选中文件名与大小，没选中就提示
+    let footer_y = y + h - 26;
+    fill_rect((x + 1) as u32, footer_y as u32, w as u32, 25, 0x00DF_E5EE);
+    fill_rect((x + 1) as u32, footer_y as u32, w as u32, 1, 0x00C2_C9D4);
+    let sel = selected();
+    let mut sbuf = [0u8; 64];
+    let mut used = 0usize;
+    if sel >= 0 {
+        if let Some(e) = crate::kfs::entry(sel as usize) {
+            for b in e.name_str().as_bytes() {
+                if used < 40 {
+                    sbuf[used] = *b;
+                    used += 1;
+                }
+            }
+            for b in b"   " {
+                sbuf[used] = *b;
+                used += 1;
+            }
+            let mut num = [0u8; 12];
+            for b in fmt_u32(e.size, &mut num).as_bytes() {
+                sbuf[used] = *b;
+                used += 1;
+            }
+            for b in b" bytes" {
+                sbuf[used] = *b;
+                used += 1;
+            }
+        }
+    } else {
+        for b in b"click a file to select" {
+            sbuf[used] = *b;
+            used += 1;
+        }
+    }
+    let text = core::str::from_utf8(&sbuf[..used]).unwrap_or("");
+    draw_str((x + 16) as u32, (footer_y + 5) as u32, text, 0x0030_3A46);
+
+    draw_cards(content_x, body_y, content_w, footer_y - 4);
 }
 
 /// 壁纸 + 任务栏

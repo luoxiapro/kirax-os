@@ -66,6 +66,7 @@ pub mod desktop;
 pub mod sd;
 /// virt 平台：virtio-mmio 块设备
 #[cfg(all(not(target_arch = "aarch64"), feature = "board_virt"))]
+pub mod kfs;
 pub mod virtio_blk;
 #[cfg(not(target_arch = "aarch64"))]
 pub mod usb;
@@ -323,7 +324,22 @@ pub extern "C" fn kernel_main() -> ! {
         // 暂缓 virtio 探测：virt 上无设备时读 MMIO 窗口会外部中止
         // （far 落在 0x0802_xxxx 段外），先把主引导跑到空闲循环，
         // 下一轮按实际 -device 数量重做探测范围。
-        klog!("[virt] virtio-blk probe deferred (mmio abort risk)");
+        // ---- 磁盘：virtio-blk 队列 + KiraFS 挂载 ----
+        match virtio_blk::init() {
+            Ok(()) => klog!("[virt] virtio-blk queue ready"),
+            Err(e) => klog!("[virt] virtio-blk unavailable: {}", e),
+        }
+        match kfs::mount() {
+            Ok(n) => {
+                klog!("[kfs] mounted from fw_cfg image, {} files", n);
+                for i in 0..n {
+                    if let Some(e) = kfs::entry(i) {
+                        klog!("[kfs]   {} {} bytes @sector {}", e.name_str(), e.size, e.lba);
+                    }
+                }
+            }
+            Err(e) => klog!("[kfs] mount failed: {}", e),
+        }
 
         // ---- ramfb 帧缓冲：让 QEMU 窗口真的出现画面 ----
         match ramfb::init() {

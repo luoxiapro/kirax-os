@@ -424,6 +424,11 @@ pub fn poll() -> u32 {
                                 crate::ramfb::WIN_STATE.load(Ordering::Relaxed)
                             );
                             crate::ramfb::paint_scene();
+                        } else if let Some(i) = crate::ramfb::hit_card(cx, cy) {
+                            crate::ramfb::press_card(i);
+                            crate::klog!("[wm] select file {}", i);
+                            crate::ramfb::cursor_redraw();
+                            crate::ramfb::paint_scene();
                         } else if crate::ramfb::titlebar_hit(cx, cy) {
                             let (wx, wy, _, _) = crate::ramfb::window_geom().unwrap_or((0, 0, 0, 0));
                             GRAB_DX.store(cx - wx as i32, Ordering::Relaxed);
