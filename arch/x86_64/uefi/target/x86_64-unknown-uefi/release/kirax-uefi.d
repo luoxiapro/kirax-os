@@ -1,0 +1,1 @@
+/home/user/Doubao/chats/38444180619101954/space-os/arch/x86_64/uefi/target/x86_64-unknown-uefi/release/kirax-uefi.efi: /home/user/Doubao/chats/38444180619101954/space-os/arch/x86_64/uefi/src/font8.rs /home/user/Doubao/chats/38444180619101954/space-os/arch/x86_64/uefi/src/main.rs
