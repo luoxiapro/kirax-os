@@ -404,13 +404,34 @@ pub fn poll() -> u32 {
                         CURSOR_Y.load(Ordering::Relaxed),
                     );
                     if val == 1 {
-                        if crate::ramfb::titlebar_hit(cx, cy) {
-                            GRAB_DX.store(cx - crate::ramfb::WIN_X.load(Ordering::Relaxed), Ordering::Relaxed);
-                            GRAB_DY.store(cy - crate::ramfb::WIN_Y.load(Ordering::Relaxed), Ordering::Relaxed);
+                        // 先判三键，再判任务栏标签，最后才是拖动标题栏
+                        if let Some(idx) = crate::ramfb::hit_button(cx, cy) {
+                            crate::ramfb::press_button(idx);
+                            crate::klog!(
+                                "[wm] button {} -> state {}",
+                                match idx {
+                                    0 => "minimize",
+                                    1 => "maximize",
+                                    _ => "close",
+                                },
+                                crate::ramfb::WIN_STATE.load(Ordering::Relaxed)
+                            );
+                            crate::ramfb::paint_scene();
+                        } else if crate::ramfb::taskbar_item_hit(cx, cy) {
+                            crate::ramfb::press_taskbar_item();
+                            crate::klog!(
+                                "[wm] taskbar item -> state {}",
+                                crate::ramfb::WIN_STATE.load(Ordering::Relaxed)
+                            );
+                            crate::ramfb::paint_scene();
+                        } else if crate::ramfb::titlebar_hit(cx, cy) {
+                            let (wx, wy, _, _) = crate::ramfb::window_geom().unwrap_or((0, 0, 0, 0));
+                            GRAB_DX.store(cx - wx as i32, Ordering::Relaxed);
+                            GRAB_DY.store(cy - wy as i32, Ordering::Relaxed);
                             DRAGGING.store(true, Ordering::Relaxed);
                             crate::klog!("[wm] grab titlebar at ({}, {})", cx, cy);
                         } else {
-                            crate::klog!("[wm] click at ({}, {}) - not titlebar", cx, cy);
+                            crate::klog!("[wm] click at ({}, {}) - no target", cx, cy);
                         }
                     } else if val == 0 {
                         if DRAGGING.load(Ordering::Relaxed) || MOVE_MODE.load(Ordering::Relaxed) {

@@ -25,7 +25,7 @@
 //! `size(4) + select(2) + reserved(2) + name(56)`。
 
 use core::ptr;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU8, Ordering};
 use crate::font8x16;
 
 /// fw_cfg MMIO 基址（QEMU virt 固定）
@@ -365,9 +365,10 @@ const CUR_MASK: [u16; 16] = [
 
 const CUR_W: usize = 16;
 const CUR_H: usize = 16;
-// 描边会往右下多画 1 像素，备份区要多留一圈，否则旧位置会留下黑点
-const CUR_BW: usize = CUR_W + 2;
-const CUR_BH: usize = CUR_H + 2;
+// 描边向四周各扩 1 像素，备份区相应扩一圈，避免旧位置残留
+const CUR_PAD: usize = 1;
+const CUR_BW: usize = CUR_W + CUR_PAD * 2;
+const CUR_BH: usize = CUR_H + CUR_PAD * 2;
 
 static mut CUR_BAK: [u32; CUR_BW * CUR_BH] = [0; CUR_BW * CUR_BH];
 static mut CUR_OX: i32 = -1;
@@ -380,39 +381,62 @@ fn peek_pixel(x: i32, y: i32) -> u32 {
     unsafe { ptr::read_volatile((FB_ADDR as *const u32).add((y as usize) * FB_W as usize + x as usize)) }
 }
 
-/// 把旧位置的背景还原回去
+/// 把旧位置的背景还原回去（含描边范围）
 unsafe fn cursor_restore() {
     if CUR_OX < 0 {
         return;
     }
+    let x0 = CUR_OX - CUR_PAD as i32;
+    let y0 = CUR_OY - CUR_PAD as i32;
     for row in 0..CUR_BH {
         for col in 0..CUR_BW {
             let c = CUR_BAK[row * CUR_BW + col];
-            put_pixel((CUR_OX + col as i32) as u32, (CUR_OY + row as i32) as u32, c);
+            let px = x0 + col as i32;
+            let py = y0 + row as i32;
+            if px >= 0 && py >= 0 && px < FB_W as i32 && py < FB_H as i32 {
+                put_pixel(px as u32, py as u32, c);
+            }
         }
     }
 }
 
-/// 按当前坐标重画光标：先存背景，再画白箭头加黑描边
+/// 按当前坐标重画光标。
+///
+/// 先按 8 邻域把掩码整体外扩一圈画黑，再回填白色实心，
+/// 这样浅色窗口背景上也能看清轮廓（只往右下偏一格会有两条边没描边）。
 pub fn cursor_redraw() {
-    let x = crate::vinput::CURSOR_X.load(core::sync::atomic::Ordering::Relaxed);
-    let y = crate::vinput::CURSOR_Y.load(core::sync::atomic::Ordering::Relaxed);
+    let x = crate::vinput::CURSOR_X.load(Ordering::Relaxed);
+    let y = crate::vinput::CURSOR_Y.load(Ordering::Relaxed);
     unsafe {
         cursor_restore();
+        let x0 = x - CUR_PAD as i32;
+        let y0 = y - CUR_PAD as i32;
         for row in 0..CUR_BH {
             for col in 0..CUR_BW {
-                CUR_BAK[row * CUR_BW + col] = peek_pixel(x + col as i32, y + row as i32);
+                CUR_BAK[row * CUR_BW + col] = peek_pixel(x0 + col as i32, y0 + row as i32);
             }
         }
-        // 描边：把掩码往右下偏一格画黑
+
+        // 黑色外轮廓：每个掩码点向 8 邻域扩散
         for row in 0..CUR_H {
             let bits = CUR_MASK[row];
             for col in 0..CUR_W {
-                if bits & (0x8000 >> col) != 0 {
-                    put_pixel((x + col as i32 + 1) as u32, (y + row as i32 + 1) as u32, 0x0000_0000);
+                if bits & (0x8000 >> col) == 0 {
+                    continue;
+                }
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let px = x + col as i32 + dx;
+                        let py = y + row as i32 + dy;
+                        if px >= 0 && py >= 0 && px < FB_W as i32 && py < FB_H as i32 {
+                            put_pixel(px as u32, py as u32, 0x0000_0000);
+                        }
+                    }
                 }
             }
         }
+
+        // 白色实心
         for row in 0..CUR_H {
             let bits = CUR_MASK[row];
             for col in 0..CUR_W {
@@ -426,161 +450,279 @@ pub fn cursor_redraw() {
     }
 }
 
-fn paint_chrome() {
-    // 壁纸：竖直渐变，每 4 行一个色阶，避免逐行插值开销
-    let mut y = 0u32;
-    while y < FB_H {
-        let t = (y * 255) / FB_H;
-        let r = lerp((COLOR_WALL_TOP >> 16) & 0xFF, (COLOR_WALL_BOTTOM >> 16) & 0xFF, t);
-        let g = lerp((COLOR_WALL_TOP >> 8) & 0xFF, (COLOR_WALL_BOTTOM >> 8) & 0xFF, t);
-        let b = lerp(COLOR_WALL_TOP & 0xFF, COLOR_WALL_BOTTOM & 0xFF, t);
-        fill_rect(0, y, FB_W, 4, (r << 16) | (g << 8) | b);
-        y += 4;
+
+// ---------------------------------------------------------------- 窗口管理器
+
+pub const TITLE_H: i32 = 32;
+pub const TASKBAR_H: i32 = 48;
+
+const WIN_DEF_X: i32 = 192;
+const WIN_DEF_Y: i32 = 120;
+const WIN_DEF_W: i32 = 640;
+const WIN_DEF_H: i32 = 400;
+const BTN_SIZE: i32 = 22;
+const SIDEBAR_W: i32 = 180;
+
+pub const STATE_NORMAL: u32 = 0;
+pub const STATE_MIN: u32 = 1;
+pub const STATE_MAX: u32 = 2;
+pub const STATE_CLOSED: u32 = 3;
+
+pub static WIN_X: AtomicI32 = AtomicI32::new(WIN_DEF_X);
+pub static WIN_Y: AtomicI32 = AtomicI32::new(WIN_DEF_Y);
+pub static WIN_STATE: AtomicU32 = AtomicU32::new(STATE_NORMAL);
+
+/// 当前可见窗口的几何，最小化或关闭时返回 None
+pub fn window_geom() -> Option<(i32, i32, i32, i32)> {
+    match WIN_STATE.load(Ordering::Relaxed) {
+        STATE_MIN | STATE_CLOSED => None,
+        STATE_MAX => Some((0, 0, FB_W as i32, FB_H as i32 - TASKBAR_H)),
+        _ => Some((
+            WIN_X.load(Ordering::Relaxed),
+            WIN_Y.load(Ordering::Relaxed),
+            WIN_DEF_W,
+            WIN_DEF_H,
+        )),
     }
-
-    // 任务栏
-    let bar_h = 48u32;
-    let bar_y = FB_H - bar_h;
-    fill_rect(0, bar_y, FB_W, bar_h, COLOR_TASKBAR);
-
-    // 开始按钮（四格）
-    fill_rect(12, bar_y + 10, 28, 28, COLOR_ACCENT);
-    fill_rect(16, bar_y + 14, 8, 8, COLOR_WHITE);
-    fill_rect(28, bar_y + 14, 8, 8, COLOR_WHITE);
-    fill_rect(16, bar_y + 26, 8, 8, COLOR_WHITE);
-    fill_rect(28, bar_y + 26, 8, 8, COLOR_WHITE);
-
-    // 任务栏上的两个「已固定应用」占位块
-    fill_rect(56, bar_y + 12, 24, 24, 0x0033_3A44);
-    fill_rect(92, bar_y + 12, 24, 24, 0x0033_3A44);
-    fill_rect(128, bar_y + 12, 24, 24, 0x0033_3A44);
-
-    // 任务栏上的运行中窗口标签
-    fill_rect(176, bar_y + 12, 150, 24, 0x0022_2A34);
-    draw_str(184, bar_y + 16, "KiraX Explorer", 0x00E6_E9EE);
-
-    // 右侧托盘区：时间与日期
-    draw_str(FB_W - 132, bar_y + 8, "23:48", 0x00E6_E9EE);
-    draw_str(FB_W - 132, bar_y + 26, "2026/12/12", 0x009A_A3AE);
-
 }
 
-pub static WIN_X: AtomicI32 = AtomicI32::new(192);
-pub static WIN_Y: AtomicI32 = AtomicI32::new(120);
-pub const WIN_W: u32 = 640;
-pub const WIN_H: u32 = 400;
-pub const TITLE_H: u32 = 32;
+/// 三个标题栏按钮的矩形：最小化、最大化、关闭
+fn button_rects(x: i32, y: i32, w: i32) -> [(i32, i32, i32, i32); 3] {
+    let by = y + (TITLE_H - BTN_SIZE) / 2;
+    let close = x + w - BTN_SIZE - 8;
+    [
+        (close - BTN_SIZE - 30, by, BTN_SIZE, BTN_SIZE),
+        (close - BTN_SIZE - 4, by, BTN_SIZE, BTN_SIZE),
+        (close, by, BTN_SIZE, BTN_SIZE),
+    ]
+}
 
-/// 画一个窗口（标题栏 + 三键 + 资源管理器内容），坐标由调用者给
-pub fn draw_window(wx: u32, wy: u32) {
-    // 窗口
-    let ww = WIN_W;
-    let wh = WIN_H;
-    let title_h = TITLE_H;
+fn inside(rect: (i32, i32, i32, i32), px: i32, py: i32) -> bool {
+    px >= rect.0 && px < rect.0 + rect.2 && py >= rect.1 && py < rect.1 + rect.3
+}
 
-    // 阴影（简单的偏移深色块）
-    fill_rect(wx + 8, wy + 8, ww, wh, 0x0012_1A22);
-    // 窗体
-    fill_rect(wx, wy, ww, wh, COLOR_WINDOW_BG);
-    // 标题栏
-    fill_rect(wx, wy, ww, title_h, COLOR_TITLE);
-    // 边框
-    stroke_rect(wx, wy, ww, wh, COLOR_BORDER);
-
-    // 标题栏左侧图标
-    fill_rect(wx + 10, wy + 8, 16, 16, COLOR_ACCENT);
-
-    // 三个窗口按钮：最小化、最大化、关闭
-    let btn = 22u32;
-    let by = wy + (title_h - btn) / 2;
-    // 关闭
-    fill_rect(wx + ww - btn - 6, by, btn, btn, COLOR_CLOSE);
-    fill_rect(wx + ww - btn - 4, by + 4, btn - 4, 2, COLOR_WHITE);
-    fill_rect(wx + ww - btn - 4, by + 4, 2, btn - 8, COLOR_WHITE);
-    // 最大化
-    fill_rect(wx + ww - btn * 2 - 10, by, btn, btn, 0x003A_3A42);
-    stroke_rect(wx + ww - btn * 2 - 6, by + 5, btn - 8, btn - 10, COLOR_WHITE);
-    // 最小化
-    fill_rect(wx + ww - btn * 3 - 14, by, btn, btn, 0x003A_3A42);
-    fill_rect(wx + ww - btn * 3 - 10, by + btn - 7, btn - 8, 2, COLOR_WHITE);
-
-    // 标题栏文字
-    draw_str(wx + 34, wy + 8, "KiraX Explorer", COLOR_WINDOW_BG);
-
-    // 窗口内容：模拟资源管理器左栏 + 内容区
-    let content_y = wy + title_h + 1;
-    fill_rect(wx + 1, content_y, 180, wh - title_h - 2, 0x00E4_E8ED);
-    let side_items = [
-        "Quick access",
-        "Desktop",
-        "Downloads",
-        "Documents",
-        "Pictures",
-        "This PC",
-        "Network",
-    ];
-    let mut row = content_y + 16;
-    for item in side_items.iter() {
-        fill_rect(wx + 12, row + 3, 6, 6, COLOR_ACCENT);
-        draw_str(wx + 26, row, item, 0x0040_4650);
-        row += 28;
-    }
-    // 内容区标题
-    draw_str(wx + 200, content_y + 8, "Pictures  (12)", 0x0040_4650);
-
-    // 内容区若干「文件卡片」
-    let mut cx = wx + 200;
-    let mut cy = content_y + 24;
-    let mut i = 0;
-    while i < 12 {
-        fill_rect(cx, cy, 96, 72, 0x00D0_D6DE);
-        stroke_rect(cx, cy, 96, 72, 0x00B4_BCC8);
-        // 卡片内的「缩略图」线条与文件名占位
-        fill_rect(cx + 12, cy + 12, 72, 30, 0x00B8_C2D0);
-        fill_rect(cx + 12, cy + 52, 56, 6, 0x0080_8A96);
-        cx += 112;
-        if cx + 96 > wx + ww - 16 {
-            cx = wx + 200;
-            cy += 88;
+pub fn hit_button(px: i32, py: i32) -> Option<usize> {
+    let (wx, wy, ww, _) = window_geom()?;
+    for (i, r) in button_rects(wx, wy, ww).iter().enumerate() {
+        if inside(*r, px, py) {
+            return Some(i);
         }
-        i += 1;
+    }
+    None
+}
+
+pub fn press_button(idx: usize) {
+    let st = WIN_STATE.load(Ordering::Relaxed);
+    let next = match idx {
+        0 => {
+            if st == STATE_MIN {
+                STATE_NORMAL
+            } else {
+                STATE_MIN
+            }
+        }
+        1 => {
+            if st == STATE_MAX {
+                STATE_NORMAL
+            } else {
+                STATE_MAX
+            }
+        }
+        _ => STATE_CLOSED,
+    };
+    WIN_STATE.store(next, Ordering::Relaxed);
+}
+
+pub fn taskbar_item_hit(px: i32, py: i32) -> bool {
+    let bar_y = FB_H as i32 - TASKBAR_H;
+    px >= 176 && px < 330 && py >= bar_y + 10 && py < bar_y + 38
+}
+
+pub fn press_taskbar_item() {
+    let st = WIN_STATE.load(Ordering::Relaxed);
+    let next = match st {
+        STATE_NORMAL | STATE_MAX => STATE_MIN,
+        _ => STATE_NORMAL,
+    };
+    if st == STATE_CLOSED {
+        WIN_X.store(WIN_DEF_X, Ordering::Relaxed);
+        WIN_Y.store(WIN_DEF_Y, Ordering::Relaxed);
+    }
+    WIN_STATE.store(next, Ordering::Relaxed);
+}
+
+pub fn titlebar_hit(px: i32, py: i32) -> bool {
+    let Some((wx, wy, ww, _)) = window_geom() else {
+        return false;
+    };
+    if WIN_STATE.load(Ordering::Relaxed) == STATE_MAX {
+        return false;
+    }
+    py >= wy && py < wy + TITLE_H && px >= wx && px < wx + ww && hit_button(px, py).is_none()
+}
+
+fn draw_title_button(x: i32, y: i32, idx: usize, hover: bool) {
+    let (color, fg) = match idx {
+        2 => (COLOR_CLOSE, COLOR_WHITE),
+        _ => (
+            if hover { 0x003A_3A42 } else { 0x0032_3238 },
+            COLOR_WHITE,
+        ),
+    };
+    fill_rect(x as u32, y as u32, BTN_SIZE as u32, BTN_SIZE as u32, color);
+    let cx = x + BTN_SIZE / 2;
+    let cy = y + BTN_SIZE / 2;
+    match idx {
+        0 => fill_rect((cx - 5) as u32, cy as u32, 11, 2, fg),
+        1 => {
+            stroke_rect((cx - 5) as u32, (cy - 4) as u32, 9, 8, fg);
+        }
+        _ => {
+            for i in 0..10i32 {
+                put_pixel((cx - 5 + i) as u32, (cy - 5 + i) as u32, fg);
+                put_pixel((cx + 4 - i) as u32, (cy - 5 + i) as u32, fg);
+            }
+        }
     }
 }
 
-/// 命中测试：坐标是否落在当前窗口的标题栏上
-pub fn titlebar_hit(x: i32, y: i32) -> bool {
-    let wx = WIN_X.load(Ordering::Relaxed);
-    let wy = WIN_Y.load(Ordering::Relaxed);
-    x >= wx
-        && x < wx + WIN_W as i32
-        && y >= wy
-        && y < wy + TITLE_H as i32
+/// 内容区网格：按窗口宽度换行摆放 12 张卡片
+fn draw_cards(ox: i32, oy: i32, cw: i32, max_y: i32) {
+    let card_w = 88u32;
+    let card_h = 80u32;
+    let pitch_x = 104i32;
+    let pitch_y = 86i32;
+    let start_x = ox + 16;
+    let start_y = oy + 32;
+    let cols = ((cw - 24) / pitch_x).max(1);
+    for i in 0..12i32 {
+        let col = i % cols;
+        let row = i / cols;
+        let cx = start_x + col * pitch_x;
+        let cy = start_y + row * pitch_y;
+        if cy + card_h as i32 > max_y {
+            break;
+        }
+        fill_rect(cx as u32, cy as u32, card_w, card_h, 0x00D9_DFE7);
+        stroke_rect(cx as u32, cy as u32, card_w, card_h, 0x00C2_C9D4);
+        fill_rect((cx + 10) as u32, (cy + 10) as u32, card_w - 20, 38, 0x00C6_CFDB);
+        fill_rect((cx + 10) as u32, (cy + 56) as u32, (card_w - 20) / 2 + 8, 6, 0x00B4_BECD);
+    }
 }
 
-/// 整屏重画：壁纸 + 任务栏 + 窗口（按当前坐标） + 光标
-/// 拖动窗口时用这个，先把光标备份作废，避免用旧背景还原
+/// 画窗口本体（标题栏 + 侧栏 + 内容区）
+pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
+    fill_rect(x as u32, y as u32, w as u32, h as u32, COLOR_WINDOW_BG);
+    stroke_rect(x as u32, y as u32, w as u32, h as u32, COLOR_BORDER);
+
+    // 标题栏
+    fill_rect((x + 1) as u32, (y + 1) as u32, (w - 2) as u32, TITLE_H as u32, COLOR_TITLE);
+    fill_rect((x + 12) as u32, (y + 8) as u32, 16, 16, COLOR_ACCENT);
+    draw_str((x + 16) as u32, (y + 11) as u32, "K", COLOR_WHITE);
+    draw_str((x + 40) as u32, (y + 12) as u32, "KiraX Explorer", COLOR_WHITE);
+
+    for (i, r) in button_rects(x, y, w).iter().enumerate() {
+        draw_title_button(r.0, r.1, i, false);
+    }
+
+    // 侧栏
+    let body_y = y + TITLE_H;
+    let body_h = h - TITLE_H;
+    fill_rect((x + 1) as u32, body_y as u32, SIDEBAR_W as u32, body_h as u32, 0x00E8_ECF2);
+    for (i, name) in ["Quick access", "Desktop", "Downloads", "Documents", "Pictures", "This PC", "Network"]
+        .iter()
+        .enumerate()
+    {
+        let ty = body_y + 20 + i as i32 * 26;
+        if ty + 16 > y + h {
+            break;
+        }
+        fill_rect((x + 14) as u32, (ty + 4) as u32, 6, 6, COLOR_ACCENT);
+        draw_str((x + 28) as u32, ty as u32, name, 0x0020_2833);
+    }
+
+    // 内容区
+    let content_x = x + SIDEBAR_W;
+    let content_w = w - SIDEBAR_W;
+    draw_str((content_x + 16) as u32, (body_y + 10) as u32, "Pictures (12)", 0x0020_2833);
+    draw_cards(content_x, body_y, content_w, y + h - 8);
+}
+
+/// 壁纸 + 任务栏
+pub fn paint_chrome() {
+    let h = FB_H as u32;
+    for y in 0..h {
+        let t = (y * 255) / h;
+        let c = lerp(COLOR_WALL_TOP, COLOR_WALL_BOTTOM, t);
+        fill_rect(0, y, FB_W as u32, 1, c);
+    }
+
+    let bar_y = FB_H as i32 - TASKBAR_H;
+    fill_rect(0, bar_y as u32, FB_W as u32, TASKBAR_H as u32, COLOR_TASKBAR);
+    fill_rect(0, bar_y as u32, FB_W as u32, 1, 0x002C_3238);
+
+    // 开始按钮
+    let st_y = bar_y + 10;
+    fill_rect(12, st_y as u32, 28, 28, COLOR_ACCENT);
+    for i in 0..2 {
+        for j in 0..2 {
+            fill_rect((17 + i * 9) as u32, (st_y + 5 + j * 9) as u32, 7, 7, COLOR_WHITE);
+        }
+    }
+    // 三个占位按钮
+    for i in 0..3 {
+        let bx = 56 + i * 40;
+        fill_rect(bx as u32, st_y as u32, 28, 28, 0x0022_262B);
+        stroke_rect(bx as u32, st_y as u32, 28, 28, 0x002E_343A);
+    }
+
+    // 任务栏窗口标签
+    let st = WIN_STATE.load(Ordering::Relaxed);
+    let (label_color, underline) = match st {
+        STATE_NORMAL => (0x00E8_EEF5, COLOR_ACCENT),
+        STATE_MAX => (0x00E8_EEF5, COLOR_ACCENT),
+        STATE_MIN => (0x0080_878F, 0x0050_565C),
+        _ => (0x0060_666D, 0x003A_4046),
+    };
+    draw_str(176, (bar_y + 18) as u32, "KiraX Explorer", label_color);
+    fill_rect(176, (FB_H - 12) as u32, 150, 2, underline);
+}
+
+/// 整屏合成：壁纸、任务栏、窗口、时钟、光标
 pub fn paint_scene() {
+    paint_chrome();
+    let ticks = crate::timer::ticks();
+    paint_clock(ticks / 100, ticks);
+    if let Some((wx, wy, ww, wh)) = window_geom() {
+        draw_window(wx, wy, ww, wh);
+    }
     unsafe {
         CUR_OX = -1;
     }
-    paint_chrome();
-    draw_window(
-        WIN_X.load(Ordering::Relaxed) as u32,
-        WIN_Y.load(Ordering::Relaxed) as u32,
-    );
     cursor_redraw();
 }
 
-/// 时钟 + 窗口一起重画：窗口必须压在任务栏时钟之上，
-/// 否则窗口挪到右下角时会被时钟文字盖住
+
+/// 时钟走字时的局部刷新：只有窗口和时钟区域相交才重画窗口，
+/// 避免整块重刷导致光标在窗口与光标两次绘制之间短暂消失
 pub fn refresh_clock_and_window(secs: u64, ticks: u64) {
     paint_clock(secs, ticks);
-    draw_window(
-        WIN_X.load(Ordering::Relaxed) as u32,
-        WIN_Y.load(Ordering::Relaxed) as u32,
-    );
-    unsafe {
-        CUR_OX = -1;
+
+    let clock_x = FB_W as i32 - 152;
+    let clock_y = FB_H as i32 - TASKBAR_H;
+    let overlap = window_geom()
+        .map(|(wx, wy, ww, wh)| {
+            wx < FB_W as i32 && wx + ww > clock_x && wy < FB_H as i32 && wy + wh > clock_y
+        })
+        .unwrap_or(false);
+
+    if overlap {
+        if let Some((wx, wy, ww, wh)) = window_geom() {
+            draw_window(wx, wy, ww, wh);
+        }
+        unsafe {
+            CUR_OX = -1;
+        }
     }
     cursor_redraw();
 }
@@ -590,9 +732,15 @@ pub fn paint_desktop() {
 }
 
 #[inline]
+/// 按通道插值，不能对打包后的 0xRRGGBB 直接做乘加，否则会串色出条纹
 fn lerp(a: u32, b: u32, t: u32) -> u32 {
-    if t >= 255 {
-        return b;
+    let t = t.min(255);
+    let mut out = 0u32;
+    for shift in [16u32, 8, 0] {
+        let ca = (a >> shift) & 0xFF;
+        let cb = (b >> shift) & 0xFF;
+        let c = (ca * (255 - t) + cb * t) / 255;
+        out |= (c & 0xFF) << shift;
     }
-    a + ((b - a) * t) / 255
+    out
 }

@@ -365,6 +365,7 @@ pub extern "C" fn kernel_main() -> ! {
 
         klog!("[virt] alive probe: 500ms cadence via CNTPCT, no irq dependency");
         let mut next_us = 500_000u64;
+        let mut last_secs = 0u64;
         loop {
             let us = timer::time_us();
 
@@ -380,7 +381,12 @@ pub extern "C" fn kernel_main() -> ! {
                 {
                     let ticks = timer::ticks();
                     klog!("[virt] alive {} us ticks {} stage {:#x}", us, ticks, crate::irq::stage());
-                    ramfb::refresh_clock_and_window(ticks / 100, ticks);
+                    // 只有整秒变化才重画时钟，减少无谓的整块重绘
+                    let secs = ticks / 100;
+                    if secs != last_secs {
+                        last_secs = secs;
+                        ramfb::refresh_clock_and_window(secs, ticks);
+                    }
                 }
             }
             core::hint::spin_loop();

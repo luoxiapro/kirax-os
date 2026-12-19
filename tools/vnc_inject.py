@@ -8,6 +8,7 @@ QEMU 的 5900+N 端口，事件走「控制台 -> 输入层 -> virtio-input」�
 import socket
 import struct
 import sys
+import threading
 import time
 
 
@@ -43,6 +44,21 @@ def handshake(s):
     name_len = struct.unpack(">I", recv_exact(s, 4))[0]
     name = recv_exact(s, name_len).decode(errors="ignore")
     print("desktop %dx%d name=%r" % (w, h, name))
+
+    # 只接受 Raw 编码，便于直接丢弃
+    s.sendall(struct.pack(">BBH", 2, 0, 1) + struct.pack(">i", 0))
+
+    # 必须持续读走服务端推来的 FramebufferUpdate，否则 QEMU 写满 socket
+    # 就会阻塞在自己的写路径上，不再处理我们发过去的指针事件。
+    def drain():
+        try:
+            while True:
+                if not s.recv(65536):
+                    break
+        except OSError:
+            pass
+
+    threading.Thread(target=drain, daemon=True).start()
     return w, h
 
 
@@ -94,12 +110,35 @@ def do_move_window(s, w, h):
     print("window moved by pointer")
 
 
+def do_click(s, tx, ty, ox=0, oy=0):
+    """把指针送到 (tx,ty) 后单击。VNC 的相对指针会漂，用 ox/oy 做经验补偿。"""
+    # QEMU 用相对位移下发，单次事件经常只走一半，多送几次让它收敛到位
+    for _ in range(4):
+        pointer_event(s, 0, tx + ox, ty + oy)
+        time.sleep(0.7)
+    pointer_event(s, 0, tx + ox, ty + oy)
+    time.sleep(0.6)
+    pointer_event(s, 1, tx + ox, ty + oy)
+    time.sleep(0.5)
+    pointer_event(s, 0, tx + ox, ty + oy)
+    time.sleep(1.0)
+    print("click at target (%d,%d) with offset (%d,%d)" % (tx, ty, ox, oy))
+
+
 def main():
     host = "127.0.0.1"
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5950
     mode = sys.argv[2] if len(sys.argv) > 2 else "keys"
     s = socket.create_connection((host, port), timeout=10)
     w, h = handshake(s)
+
+    if mode == "click":
+        tx, ty = int(sys.argv[3]), int(sys.argv[4])
+        ox = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+        oy = int(sys.argv[6]) if len(sys.argv) > 6 else 0
+        do_click(s, tx, ty, ox, oy)
+        s.close()
+        return
 
     if mode == "movewin":
         do_move_window(s, w, h)
