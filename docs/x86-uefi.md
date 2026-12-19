@@ -24,9 +24,33 @@ Notes:
 - No third-party code: BootServices and the GOP are declared by hand, fonts come
   from kernel/src/font8x16.rs.
 
+## Milestone 2: interactive
+
+After the first frame we take the memory map, call ExitBootServices and never go
+back to boot services. Input is polled from the PS/2 controller (no interrupts
+yet): the 8042 is put in polling mode, the mouse is enabled with 0xF4 and its
+3-byte packets are parsed in software.
+
+What works in the VM:
+- pointer movement, with the arrow cursor drawn over a shadow copy of the
+  desktop so it never tears the frame;
+- window buttons: minimize, maximize/restore, close;
+- taskbar item restores a minimized or closed window;
+- title bar dragging;
+- file card selection with a second click reporting "open requested";
+- a live taskbar clock read through the still valid runtime service GetTime.
+
+The drawing layer renders into an off-screen shadow buffer and copies it out in
+one pass, so partial updates (clock, cursor) stay cheap.
+
+Still firmware owned on x86: GDT, IDT and page tables are the ones OVMF left
+behind. They are perfectly usable, but a kernel needs its own, so that is the
+next piece of work.
+
 ## What is next on x86
 
-1. ExitBootServices, own page tables, IDT and physical allocator.
+1. Own GDT/IDT, page tables and a physical allocator, then a real IRQ path
+   (APIC) instead of polling.
 2. Load the kernel proper and keep the same ramfb-style drawing layer.
 3. AHCI/NVMe storage and USB HID input, then the KiraFS volume.
 4. A bootable USB image (GPT + ESP) so the same build runs on real hardware.
