@@ -627,6 +627,7 @@ fn fmt_u32(mut v: u32, buf: &mut [u8; 12]) -> &str {
 
 /// 内容区网格：文件名来自 KiraFS，读不到目录时退回占位卡片
 fn draw_cards(ox: i32, oy: i32, cw: i32, max_y: i32) {
+    let viewing = view_file() >= 0;
     let n = crate::kfs::count();
     let total = if n > 0 { n } else { 12 };
     let sel = SEL.load(Ordering::Relaxed);
@@ -691,6 +692,113 @@ pub fn selected() -> i32 {
     SEL.load(Ordering::Relaxed)
 }
 
+/// 打开的文件下标（-1 表示还在文件列表）
+static VIEW: AtomicI32 = AtomicI32::new(-1);
+static mut VIEW_BUF: [u8; 8192] = [0; 8192];
+static mut VIEW_LEN: usize = 0;
+
+pub fn view_file() -> i32 {
+    VIEW.load(Ordering::Relaxed)
+}
+
+/// 真的从 KiraFS 把文件内容读进内核缓冲，再进预览模式
+pub fn open_file(i: usize) -> bool {
+    unsafe {
+        let buf = &mut *core::ptr::addr_of_mut!(VIEW_BUF);
+        match crate::kfs::read_file(i, buf) {
+            Ok(n) => {
+                VIEW_LEN = n;
+                VIEW.store(i as i32, Ordering::Relaxed);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+pub fn close_view() {
+    VIEW.store(-1, Ordering::Relaxed);
+}
+
+const BACK_W: i32 = 64;
+const BACK_H: i32 = 20;
+
+fn back_rect(x: i32, footer_y: i32) -> (i32, i32, i32, i32) {
+    (x + 12, footer_y + 3, BACK_W, BACK_H)
+}
+
+pub fn view_back_hit(px: i32, py: i32) -> bool {
+    let Some((wx, wy, _, wh)) = window_geom() else {
+        return false;
+    };
+    if view_file() < 0 {
+        return false;
+    }
+    inside(back_rect(wx, wy + wh - 26), px, py)
+}
+
+/// 文本预览：把缓冲按行切开、超宽折行，只画能放下的部分
+fn draw_viewer(x: i32, y: i32, w: i32, h: i32, footer_y: i32) {
+    let idx = view_file() as usize;
+    let mut nbuf = [0u8; 24];
+    let mut size = 0u32;
+    if let Some(e) = crate::kfs::entry(idx) {
+        nbuf = e.name;
+        size = e.size;
+    }
+    let end = nbuf.iter().position(|&c| c == 0).unwrap_or(24);
+    let name = core::str::from_utf8(&nbuf[..end]).unwrap_or("?");
+
+    let content_x = x + SIDEBAR_W + 12;
+    let content_w = w - SIDEBAR_W - 24;
+    let max_chars = (content_w / 8).max(8) as usize;
+    let mut ty = y + TITLE_H + 12;
+    let bottom = footer_y - 6;
+
+    let mut buf = [0u8; 12];
+    draw_str(
+        (x + SIDEBAR_W + 12) as u32,
+        (y + TITLE_H + 4) as u32,
+        name,
+        0x0020_2833,
+    );
+    draw_str(
+        (x + SIDEBAR_W + 24 + text_width(name) as i32) as u32,
+        (y + TITLE_H + 4) as u32,
+        fmt_u32(size, &mut buf),
+        0x0058_6472,
+    );
+    ty += 8;
+
+    let bytes = unsafe {
+        let ptr = core::ptr::addr_of!(VIEW_BUF) as *const u8;
+        core::slice::from_raw_parts(ptr, VIEW_LEN)
+    };
+    let mut line = [b' '; 128];
+    let mut used = 0usize;
+    for &b in bytes {
+        let ch = if b >= 0x20 && b < 0x7f { b } else { b' ' };
+        if ch == b'\n' || used == max_chars.min(120) {
+            if ty + 16 > bottom {
+                break;
+            }
+            let text = core::str::from_utf8(&line[..used]).unwrap_or("");
+            draw_str(content_x as u32, ty as u32, text, 0x0028_3038);
+            ty += 16;
+            used = 0;
+            if ch == b'\n' {
+                continue;
+            }
+        }
+        line[used] = ch;
+        used += 1;
+    }
+    if used > 0 && ty + 16 <= bottom {
+        let text = core::str::from_utf8(&line[..used]).unwrap_or("");
+        draw_str(content_x as u32, ty as u32, text, 0x0028_3038);
+    }
+}
+
 /// 画窗口本体（标题栏 + 侧栏 + 内容区）
 pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
     fill_rect(x as u32, y as u32, w as u32, h as u32, COLOR_WINDOW_BG);
@@ -700,7 +808,16 @@ pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
     fill_rect((x + 1) as u32, (y + 1) as u32, (w - 2) as u32, TITLE_H as u32, COLOR_TITLE);
     fill_rect((x + 12) as u32, (y + 8) as u32, 16, 16, COLOR_ACCENT);
     draw_str((x + 16) as u32, (y + 11) as u32, "K", COLOR_WHITE);
-    draw_str((x + 40) as u32, (y + 12) as u32, "KiraX Explorer", COLOR_WHITE);
+    let mut title = "KiraX Explorer";
+    let mut tbuf = [0u8; 24];
+    if view_file() >= 0 {
+        if let Some(e) = crate::kfs::entry(view_file() as usize) {
+            tbuf = e.name;
+            let end = tbuf.iter().position(|&c| c == 0).unwrap_or(24);
+            title = core::str::from_utf8(&tbuf[..end]).unwrap_or("KiraX Explorer");
+        }
+    }
+    draw_str((x + 40) as u32, (y + 12) as u32, title, COLOR_WHITE);
 
     for (i, r) in button_rects(x, y, w).iter().enumerate() {
         draw_title_button(r.0, r.1, i, false);
@@ -723,6 +840,7 @@ pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
     }
 
     // 内容区
+    let viewing = view_file() >= 0;
     let content_x = x + SIDEBAR_W;
     let content_w = w - SIDEBAR_W;
     let n = crate::kfs::count();
@@ -734,15 +852,17 @@ pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
     hdr[hl + 1] = b'(';
     let mut num = [0u8; 12];
     let ns = fmt_u32(n as u32, &mut num);
-    let mut w = hl + 2;
+    let mut hw = hl + 2;
     for b in ns.as_bytes() {
-        hdr[w] = *b;
-        w += 1;
+        hdr[hw] = *b;
+        hw += 1;
     }
-    hdr[w] = b')';
-    w += 1;
-    let header = core::str::from_utf8(&hdr[..w]).unwrap_or("Files");
-    draw_str((content_x + 16) as u32, (body_y + 10) as u32, header, 0x0020_2833);
+    hdr[hw] = b')';
+    hw += 1;
+    let header = core::str::from_utf8(&hdr[..hw]).unwrap_or("Files");
+    if !viewing {
+        draw_str((content_x + 16) as u32, (body_y + 10) as u32, header, 0x0020_2833);
+    }
 
     // 状态条：显示选中文件名与大小，没选中就提示
     let footer_y = y + h - 26;
@@ -773,16 +893,26 @@ pub fn draw_window(x: i32, y: i32, w: i32, h: i32) {
                 used += 1;
             }
         }
-    } else {
-        for b in b"click a file to select" {
+    } else if viewing {
+        for b in b"Esc-like: click Back to return" {
             sbuf[used] = *b;
             used += 1;
         }
     }
     let text = core::str::from_utf8(&sbuf[..used]).unwrap_or("");
-    draw_str((x + 16) as u32, (footer_y + 5) as u32, text, 0x0030_3A46);
+    let tx = if viewing { x + 16 + BACK_W + 16 } else { x + 16 };
+    draw_str(tx as u32, (footer_y + 5) as u32, text, 0x0030_3A46);
 
-    draw_cards(content_x, body_y, content_w, footer_y - 4);
+    if viewing {
+        // 返回按钮 + 预览正文
+        let (bx, by, bw, bh) = back_rect(x, footer_y);
+        fill_rect(bx as u32, by as u32, bw as u32, bh as u32, 0x00EAF0F7);
+        stroke_rect(bx as u32, by as u32, bw as u32, bh as u32, COLOR_ACCENT);
+        draw_str((bx + 10) as u32, (by + 3) as u32, "Back", 0x0018_2028);
+        draw_viewer(x, y, w, h, footer_y);
+    } else {
+        draw_cards(content_x, body_y, content_w, footer_y - 4);
+    }
 }
 
 /// 壁纸 + 任务栏

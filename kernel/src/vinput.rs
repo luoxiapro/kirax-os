@@ -424,10 +424,20 @@ pub fn poll() -> u32 {
                                 crate::ramfb::WIN_STATE.load(Ordering::Relaxed)
                             );
                             crate::ramfb::paint_scene();
+                        } else if crate::ramfb::view_back_hit(cx, cy) {
+                            crate::ramfb::close_view();
+                            crate::klog!("[wm] close viewer");
+                            crate::ramfb::paint_scene();
                         } else if let Some(i) = crate::ramfb::hit_card(cx, cy) {
-                            crate::ramfb::press_card(i);
-                            crate::klog!("[wm] select file {}", i);
-                            crate::ramfb::cursor_redraw();
+                            // 第一次点选中，再点同一个才是打开
+                            if crate::ramfb::selected() == i as i32 {
+                                if crate::ramfb::open_file(i) {
+                                    crate::klog!("[wm] open file {}", i);
+                                }
+                            } else {
+                                crate::ramfb::press_card(i);
+                                crate::klog!("[wm] select file {}", i);
+                            }
                             crate::ramfb::paint_scene();
                         } else if crate::ramfb::titlebar_hit(cx, cy) {
                             let (wx, wy, _, _) = crate::ramfb::window_geom().unwrap_or((0, 0, 0, 0));
