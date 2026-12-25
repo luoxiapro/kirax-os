@@ -72,8 +72,27 @@ Two traps worth remembering, both caught by the serial trace:
 2. `isr3 as usize` on a `static u8` reads the byte, not the address. Handler
    gates have to be built from `core::ptr::addr_of!(isr3)`.
 
-Still polling: PS/2. Interrupt driven input needs IRQ1/IRQ12 routed through the
-IOAPIC and a ring buffer, which is the next step.
+## Milestone 4: interrupt input and a real file viewer
+
+PS/2 is no longer polled. IOAPIC GSI1 and GSI12 are routed to vectors 33 and 34,
+the 8042 control byte gets IRQ1|IRQ12 back, and the stubs only push the data byte
+into a 256 byte ring buffer before sending the APIC EOI. The main loop drains the
+ring and calls the same pointer state machine as before, then `sti; hlt` until
+the next interrupt (the 100Hz PIT also wakes it for the clock).
+
+One QEMU detail that cost time: on q35 the AUX byte arrives with the status bit
+0x20 set but the vector can still be 33, so the handler classifies the byte by
+`inb(0x64) & 0x20` instead of trusting the vector number.
+
+KiraFS is now really mounted on x86. The 12 file image built for the ARM port is
+embedded in the firmware image with `include_bytes!`, and the same on-disk
+format is parsed: magic `KXFS`, entry count, then 32 byte entries of name, LBA and
+size. Double clicking a card opens the file: the content is wrapped to the window
+width and drawn with the built-in 8x16 font, `Back` returns to the list.
+
+The built-in font only covers ASCII. Bytes >= 0x80 are drawn as a grey block
+instead of being silently dropped, so Chinese files look unmistakably
+"content present, glyph missing" until a Unicode font is packed in.
 
 ## What is next on x86
 

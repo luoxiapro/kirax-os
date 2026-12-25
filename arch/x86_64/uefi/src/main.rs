@@ -270,6 +270,71 @@ fn lerp_channel(a: u32, b: u32, t: u32) -> u32 {
     out
 }
 
+
+// ---------------- KiraFS ----------------
+//
+// 镜像随固件映像一起打包（include_bytes!），格式与 ARM 侧完全一致：
+// 扇区 0 = 超级块 + 目录，每项 32 字节（name[24] + lba + size），数据从 data_lba 起。
+
+static KFS_IMAGE: &[u8] = include_bytes!("kiraxfs.img");
+
+#[derive(Clone, Copy)]
+struct KfsEntry {
+    name: [u8; 24],
+    lba: u32,
+    size: u32,
+}
+
+static mut KFS: [KfsEntry; 15] = [KfsEntry { name: [0; 24], lba: 0, size: 0 }; 15];
+static mut KFS_COUNT: usize = 0;
+
+fn rd32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+fn kfs_mount() -> bool {
+    let img = KFS_IMAGE;
+    if img.len() < 16 || &img[0..4] != b"KXFS" {
+        return false;
+    }
+    let count = (rd32(img, 8) as usize).min(15);
+    unsafe {
+        for i in 0..count {
+            let base = 16 + i * 32;
+            let mut name = [0u8; 24];
+            name.copy_from_slice(&img[base..base + 24]);
+            KFS[i] = KfsEntry {
+                name,
+                lba: rd32(img, base + 24),
+                size: rd32(img, base + 28),
+            };
+        }
+        KFS_COUNT = count;
+    }
+    true
+}
+
+fn kfs_name(i: usize) -> &'static str {
+    unsafe {
+        let e = &KFS[i];
+        let end = e.name.iter().position(|&c| c == 0).unwrap_or(24);
+        core::str::from_utf8(&e.name[..end]).unwrap_or("?")
+    }
+}
+
+fn kfs_data(i: usize) -> &'static [u8] {
+    unsafe {
+        let e = &KFS[i];
+        let start = e.lba as usize * 512;
+        let size = e.size as usize;
+        if start + size <= KFS_IMAGE.len() {
+            &KFS_IMAGE[start..start + size]
+        } else {
+            &[]
+        }
+    }
+}
+
 const NAMES: [&str; 12] = [
     "boot.txt", "build.info", "gic.txt", "input.txt", "kernel.txt", "kfs.txt",
     "mmu.txt", "notes.txt", "readme.txt", "timer.txt", "todo.txt", "wm.txt",
@@ -295,6 +360,8 @@ struct Ui {
     grab_dx: i32,
     grab_dy: i32,
     clock: [u8; 8],
+    view: bool,
+    view_idx: i32,
 }
 
 static mut UI: Ui = Ui {
@@ -312,6 +379,8 @@ static mut UI: Ui = Ui {
     grab_dx: 0,
     grab_dy: 0,
     clock: *b"00:00:00",
+    view: false,
+    view_idx: -1,
 };
 
 fn window_geom() {
@@ -436,8 +505,14 @@ fn paint_scene() {
         fill(wx + 1, wy + 1, ww - 2, 32, TITLE);
         fill(wx + 12, wy + 8, 16, 16, ACCENT);
         draw_str(wx + 17, wy + 8, "K", WHITE);
-        draw_str(wx + 40, wy + 8, "KiraX Explorer", WHITE);
-        draw_str(wx + 220, wy + 8, "x86_64 / UEFI", 0x00A8_B4C4);
+        if UI.view {
+            let name = kfs_name(UI.view_idx as usize);
+            draw_str(wx + 40, wy + 8, name, WHITE);
+            draw_str(wx + 300, wy + 8, "KiraFS viewer", 0x00A8_B4C4);
+        } else {
+            draw_str(wx + 40, wy + 8, "KiraX Explorer", WHITE);
+            draw_str(wx + 220, wy + 8, "x86_64 / UEFI", 0x00A8_B4C4);
+        }
 
         // 三个标题按钮：画在标题栏上
         let r = button_rects();
@@ -472,17 +547,91 @@ fn paint_scene() {
             draw_str(wx + 28, ty, name, INK);
         }
 
-        draw_str(wx + 196, body_y + 10, "KiraFS (12)", INK);
-        for i in 0..12 {
-            let r = card_rect(i);
-            let hot = UI.sel == i;
-            fill(r.0, r.1, r.2, r.3, if hot { 0x00CA_E4F8 } else { 0x00D9_DFE7 });
-            stroke(r.0, r.1, r.2, r.3, if hot { ACCENT } else { 0x00C2_C9D4 });
-            fill(r.0 + 10, r.1 + 8, 68, 36, 0x00C6_CFDB);
-            draw_str(r.0 + 6, r.1 + 48, NAMES[i as usize], INK);
+        if UI.view {
+            draw_viewer(wx, wy, ww, wh, body_y);
+        } else {
+            draw_str(wx + 196, body_y + 10, header_label(), INK);
+            for i in 0..12 {
+                let r = card_rect(i);
+                let hot = UI.sel == i;
+                fill(r.0, r.1, r.2, r.3, if hot { 0x00CA_E4F8 } else { 0x00D9_DFE7 });
+                stroke(r.0, r.1, r.2, r.3, if hot { ACCENT } else { 0x00C2_C9D4 });
+                fill(r.0 + 10, r.1 + 8, 68, 36, 0x00C6_CFDB);
+                draw_str(r.0 + 6, r.1 + 48, kfs_name(i as usize), INK);
+            }
         }
 
         draw_str(wx + 16, wy + wh - 21, UI.footer, 0x0030_3A46);
+    }
+}
+
+
+fn header_label() -> &'static str {
+    // 目录项数量固定为 12 时用常量，避免运行时拼字符串
+    "KiraFS (12)"
+}
+
+fn back_rect() -> (i32, i32, i32, i32) {
+    unsafe { (UI.wx + 196, UI.wy + UI.wh - 30, 60, 20) }
+}
+
+fn draw_viewer(wx: i32, wy: i32, ww: i32, wh: i32, body_y: i32) {
+    unsafe {
+        let i = UI.view_idx as usize;
+        if i >= KFS_COUNT {
+            return;
+        }
+        fill(wx + 181, body_y, ww - 181, wh - 32, 0x00FB_FCFE);
+        fill(wx + 181, body_y, 1, wh - 32, 0x00DF_E4EC);
+
+        let data = kfs_data(i);
+        let left = wx + 196;
+        let max_x = wx + ww - 16;
+        let bottom = wy + wh - 42;
+        let mut x = left;
+        let mut y = body_y + 12;
+        let mut shown = 0usize;
+        for &b in data {
+            if y > bottom {
+                break;
+            }
+            if b == b'\n' {
+                x = left;
+                y += 16;
+                shown += 1;
+                continue;
+            }
+            if b == b'\r' {
+                continue;
+            }
+            // 内置字体只有 ASCII：多字节字符画成一个浅灰方块，明确表示"有内容但没字形"，
+            // 而不是悄悄吞掉。
+            let adv = if (32..127).contains(&b) {
+                font8::ADVANCE[(b - 32) as usize] as i32
+            } else {
+                8
+            };
+            if x + adv > max_x {
+                x = left;
+                y += 16;
+            }
+            if y > bottom {
+                break;
+            }
+            if (32..127).contains(&b) {
+                draw_char(x, y, b, INK);
+            } else {
+                fill(x, y + 3, 6, 10, 0x00C2_C9D4);
+            }
+            x += adv;
+            shown += 1;
+        }
+
+        let r = back_rect();
+        fill(r.0, r.1, r.2, r.3, 0x00D9_DFE7);
+        stroke(r.0, r.1, r.2, r.3, ACCENT);
+        draw_str(r.0 + 10, r.1 + 2, "Back", INK);
+        let _ = (shown, left);
     }
 }
 
@@ -639,6 +788,50 @@ fn ps2_read() -> Option<u8> {
     None
 }
 
+
+const RING: usize = 256;
+static mut KBD_BUF: [u8; RING] = [0; RING];
+static mut KBD_H: usize = 0;
+static mut KBD_T: usize = 0;
+static mut MS_BUF: [u8; RING] = [0; RING];
+static mut MS_H: usize = 0;
+static mut MS_T: usize = 0;
+static mut IRQ_KB: u64 = 0;
+static mut IRQ_MS: u64 = 0;
+
+/// 33 = 键盘, 34 = 鼠标。中断里只做一件小事：把 8042 的数据字节塞进环形缓冲。
+#[no_mangle]
+pub extern "C" fn io_irq(vector: u64) {
+    unsafe {
+        let status = inb(0x64);
+        if status & 0x01 != 0 {
+            let b = inb(0x60);
+            // QEMU 的 q35 上 AUX 数据会挂在 IRQ1 上一起送，所以按状态位判来源，
+            // 不能只看进来的向量号。
+            let _ = vector;
+            if status & 0x20 != 0 {
+                IRQ_MS += 1;
+                let t = MS_T;
+                let n = (t + 1) % RING;
+                if n != MS_H {
+                    MS_BUF[t] = b;
+                    MS_T = n;
+                }
+            } else {
+                IRQ_KB += 1;
+                let t = KBD_T;
+                let n = (t + 1) % RING;
+                if n != KBD_H {
+                    KBD_BUF[t] = b;
+                    KBD_T = n;
+                }
+            }
+        }
+        let apic = apic_base();
+        core::ptr::write_volatile((apic + 0xB0) as *mut u32, 0);
+    }
+}
+
 fn ps2_init() {
     // 关掉两个设备，清空缓冲区，改成轮询模式（中断位清零）
     ps2_write(true, 0xAD);
@@ -654,7 +847,7 @@ fn ps2_init() {
     }
     ps2_write(true, 0x20);
     let mut cfg = ps2_read().unwrap_or(0x40);
-    cfg &= !0x03; // 不依赖 IRQ1 / IRQ12
+    cfg |= 0x03; // 打开 IRQ1（键盘）与 IRQ12（鼠标）
     cfg &= !0x20;
     cfg |= 0x40;
     ps2_write(true, 0x60);
@@ -738,10 +931,17 @@ fn on_mouse(dx: i32, dy: i32, left: bool) {
                     } else if inside(r.max, x, y) {
                         UI.state = if UI.state == ST_MAX { ST_NORMAL } else { ST_MAX };
                         UI.footer = if UI.state == ST_MAX { "window maximized" } else { "window restored" };
+                    } else if UI.view {
+                        if inside(back_rect(), x, y) {
+                            UI.view = false;
+                            UI.footer = "back to KiraFS";
+                        }
                     } else if card_hit(x, y) >= 0 {
                         let i = card_hit(x, y);
                         if UI.sel == i {
-                            UI.footer = "open requested";
+                            UI.view = true;
+                            UI.view_idx = i;
+                            UI.footer = "opened from KiraFS";
                         } else {
                             UI.sel = i;
                             UI.footer = "file selected";
@@ -911,6 +1111,40 @@ isr_timer:
     pop %rbx
     pop %rax
     iretq
+
+    .macro IRQ n
+    .global irq\n
+irq\n:
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    movl $\n, %edi
+    mov %rsp, %rbx
+    and $-16, %rsp
+    call io_irq
+    mov %rbx, %rsp
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    iretq
+    .endm
+
+    IRQ 33
+    IRQ 34
 "#,
     options(att_syntax)
 );
@@ -919,6 +1153,8 @@ extern "C" {
     fn load_gdt64();
     static isr_timer: u8;
     static isr0: u8;
+    static irq33: u8;
+    static irq34: u8;
 }
 
 #[repr(C, align(4096))]
@@ -995,6 +1231,12 @@ fn install_idt() {
         let t = gate(core::ptr::addr_of!(isr_timer) as u64);
         core::ptr::write_volatile(base.add(32 * 2), t[0]);
         core::ptr::write_volatile(base.add(32 * 2 + 1), t[1]);
+        let k = gate(core::ptr::addr_of!(irq33) as u64);
+        core::ptr::write_volatile(base.add(33 * 2), k[0]);
+        core::ptr::write_volatile(base.add(33 * 2 + 1), k[1]);
+        let m = gate(core::ptr::addr_of!(irq34) as u64);
+        core::ptr::write_volatile(base.add(34 * 2), m[0]);
+        core::ptr::write_volatile(base.add(34 * 2 + 1), m[1]);
         let idtr = IdtPtr {
             limit: (256 * 16 - 1) as u16,
             base: base as u64,
@@ -1137,8 +1379,12 @@ fn arch_init() {
             ioapic_write(reg, 0x0001_0000); // masked
             ioapic_write(reg + 1, 0);
         }
-        ioapic_write(0x10 + 2 * 2, 32); // GSI2 -> vector 32
+        ioapic_write(0x10 + 2 * 2, 32); // GSI2 -> vector 32, PIT
         ioapic_write(0x10 + 2 * 2 + 1, 0);
+        ioapic_write(0x10 + 1 * 2, 33); // GSI1 -> vector 33, keyboard
+        ioapic_write(0x10 + 1 * 2 + 1, 0);
+        ioapic_write(0x10 + 12 * 2, 34); // GSI12 -> vector 34, mouse
+        ioapic_write(0x10 + 12 * 2 + 1, 0);
 
         // PIT 通道 0：100Hz
         outb(0x43, 0x34);
@@ -1177,6 +1423,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         let stride = (*info).pixels_per_scan_line as i32;
         SCREEN.stride = if stride >= SCREEN.w && stride <= MAX_W as i32 { stride } else { SCREEN.w };
 
+        let mounted = kfs_mount();
         // 第一帧：证明固件这段代码在自己的栈上真的能画
         paint_scene();
         present_all();
@@ -1221,24 +1468,32 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         UI.clock = now_string();
         redraw();
 
-        let mut tick = 0u32;
         loop {
-            let status = inb(0x64);
-            if status & 0x01 != 0 {
-                let b = inb(0x60);
-                if status & 0x20 != 0 {
-                    mouse_feed(b);
+            let mut busy = false;
+            loop {
+                let h = MS_H;
+                if h == MS_T {
+                    break;
                 }
-            } else {
-                core::hint::spin_loop();
+                let b = MS_BUF[h];
+                MS_H = (h + 1) % RING;
+                mouse_feed(b);
+                busy = true;
+            }
+            while KBD_H != KBD_T {
+                KBD_H = (KBD_H + 1) % RING;
             }
 
-            tick = tick.wrapping_add(1);
             if CLOCK_DIRTY {
                 CLOCK_DIRTY = false;
                 paint_clock();
                 blit_rect(SCREEN.w - 112, SCREEN.h - 48, 112, 48);
                 cursor_draw();
+                busy = true;
+            }
+
+            if !busy {
+                core::arch::asm!("sti; hlt", options(nomem, nostack));
             }
         }
     }
