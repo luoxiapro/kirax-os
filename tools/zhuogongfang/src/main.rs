@@ -3,8 +3,9 @@
 //! 用法：
 //!   zgf inspect <app.apk> [--json]
 //!   zgf convert <app.apk> [-o app.zgf] [--kir app.kir]
+//!   zgf run <app.apk> [--list] [--class C --method M --proto (I)I] [--args 1,2]
 
-use zhuogongfang::{package, report::ApkReport};
+use zhuogongfang::{package, report::ApkReport, run};
 
 fn usage() {
     println!("卓工坊 0.1.0 - APK 解析与 KiraX OS 应用包转换");
@@ -13,6 +14,9 @@ fn usage() {
     println!("  zgf inspect <app.apk> [--json]        解析 APK，输出清单与兼容性报告");
     println!("  zgf convert <app.apk> [-o out.zgf]    转换为卓工坊应用包（默认同名 .zgf）");
     println!("              [--kir out.kir]         同时导出 .kir 转译骨架");
+    println!("  zgf run <app.apk> [--list]            列出可执行方法");
+    println!("  zgf run <app.apk> --class C --method M [--proto (I)I] [--args 1,2]");
+    println!("                                         在解释器里真正执行该方法");
     println!("  zgf --version");
 }
 
@@ -109,6 +113,100 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("解析失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "run" => {
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            let mut list_only = false;
+            let mut class = None;
+            let mut method = None;
+            let mut proto = String::from("()I");
+            let mut call_args: Vec<i32> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--list" => {
+                        list_only = true;
+                        i += 1;
+                    }
+                    "--class" => {
+                        class = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    "--method" => {
+                        method = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    "--proto" => {
+                        proto = args.get(i + 1).cloned().unwrap_or(proto);
+                        i += 2;
+                    }
+                    "--args" => {
+                        let raw = args.get(i + 1).cloned().unwrap_or_default();
+                        call_args = raw
+                            .split(',')
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.trim().parse::<i32>().unwrap_or(0))
+                            .collect();
+                        i += 2;
+                    }
+                    other => {
+                        eprintln!("未知参数: {}", other);
+                        std::process::exit(2);
+                    }
+                }
+            }
+            if list_only {
+                match run::list(apk) {
+                    Ok(rows) => {
+                        println!("{:<36} {:<22} {:<12} {}", "类", "方法", "原型", "状态");
+                        for r in rows.iter().filter(|r| r.is_static && r.has_code) {
+                            println!(
+                                "{:<36} {:<22} {:<12} 静态/有字节码",
+                                r.class, r.name, r.proto
+                            );
+                        }
+                        println!("\n共 {} 个方法，其中静态且有字节码 {} 个",
+                            rows.len(),
+                            rows.iter().filter(|r| r.is_static && r.has_code).count());
+                    }
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            let (cls, m, p) = match (class, method) {
+                (Some(c), Some(m)) => (c, m, proto.clone()),
+                _ => match run::pick_autorun(apk) {
+                    Ok(Some(r)) => {
+                        println!("自动选择入口：{}{}{}", r.class, r.name, r.proto);
+                        (r.class, r.name, r.proto)
+                    }
+                    Ok(None) => {
+                        eprintln!("这个 APK 里没有可自动执行的静态无参方法，请用 --class/--method/--proto 指定");
+                        std::process::exit(1);
+                    }
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        std::process::exit(1);
+                    }
+                },
+            };
+            match run::run(apk, &cls, &m, &p, &call_args) {
+                Ok(o) => {
+                    println!("执行 {}", o.class);
+                    println!("  {} {}  参数 {:?}", o.method, o.proto, call_args);
+                    println!("  返回 {}", o.exit);
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
                     std::process::exit(1);
                 }
             }

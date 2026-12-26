@@ -67,6 +67,7 @@ version = "0.1.0"
 dependencies = [
  "apkcompat",
  "flate2",
+ "kirax-dex",
 ]
 
 [[package]]

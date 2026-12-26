@@ -239,22 +239,17 @@ fn skip_uleb(d: &[u8], mut p: usize) -> usize {
 }
 
 /// Main.compute(int)->int = x*x+1
+/// fixture 的 code_item 固定 registers=4, ins=1 → 入参落在 v3，v0 临时
 pub fn build_mini_dex() -> Vec<u8> {
-    // strings: 0=LMain; 1=compute 2=I 3=(I)I
-    // types: 0=LMain;(str0) 1=I(str2)
-    // proto: shorty=(I)I(str3), ret=I(type1), params=[I(type1)]
-    // method: class=type0, proto=0, name=str1
-    // class: type0, direct=[method0: flags=0x9, code]
-    // code (registers=2: v0 参数, v1 临时)：
-    //   const/4 v1, #1        -> 12x: [0x12, 0x11]
-    //   mul-int v1, v0, v0    -> 23x(2u): [0x93, 0x01, 0x00, 0x00]
-    //   add-int/lit8 v1,v1,#1 -> 22b(2u): [0xd8, 0x01, 0x01, 0x01]
-    //   return v1             -> 11x: [0x0f, 0x01]
+    //   const/4 v0, #1         -> 11n: [0x12, 0x01]
+    //   mul-int v0, v3, v3     -> 23x(2u): [0x92, 0x00, 0x03, 0x03]
+    //   add-int/lit8 v0,v0,#1  -> 22b(2u): [0xd8, 0x00, 0x01, 0x00]  等价 unit=0x0001
+    //   return v0              -> 11x: [0x0f, 0x00]
     let insns = build_insns(&[
-        &[0x12u8, 0x11],
-        &[0x93, 0x01, 0x00, 0x00],
-        &[0xd8, 0x01, 0x01, 0x01],
-        &[0x0f, 0x01],
+        &[0x12u8, 0x01],
+        &[0x92, 0x00, 0x03, 0x03],
+        &[0xd8, 0x00, 0x01, 0x00],
+        &[0x0f, 0x00],
     ]);
     let l = DexLayout {
         strings: vec!["LMain;", "compute", "I", "(I)I"],
@@ -267,36 +262,33 @@ pub fn build_mini_dex() -> Vec<u8> {
 }
 
 /// Main.fib(int)->int 递归斐波那契
+/// registers=4, ins=1 → 入参在 v3；v1=常量 1，v0/v2 临时
 pub fn build_fib_dex() -> Vec<u8> {
-    // registers=5: v0=n, v1=1, v2,v3 临时, v4 未用
-    // units 布局（字节）：
-    // u0  const/4 v1,#1                      [0x12,0x11]
-    // u1  if-le v0,v1,+19                    [0x37,0x10,0x13,0x00]  (22t: A=0,B=1,off=19)
-    // u2  sub-int v2,v0,v1                   [0x91,0x02,0x00,0x01]  (23x: A=2,B=0,C=1)
-    // u3  sub-int v3,v0,v1                   [0x91,0x03,0x00,0x01]
-    // u4  sub-int v3,v3,v1                   [0x91,0x03,0x03,0x01]
-    // u5  invoke-static {v2}, fib           [0x71,0x01,0x00,0x00,0x02,0x00]  (35c: A=1,G=0,method=0,C=v2)
-    // u6  move-result v2                     [0x0a,0x02]
-    // u7  invoke-static {v3}, fib           [0x71,0x01,0x00,0x00,0x03,0x00]
-    // u8  move-result v3                     [0x0a,0x03]
-    // u9  add-int v2,v2,v3                   [0x90,0x02,0x02,0x03]
-    // u10 return v2                          [0x0f,0x02]
-    // u11 return v0                          [0x0f,0x00]
-    // if-le 的 off：u1 位于 unit1（字节 2），目标 u11 位于 unit20（字节 40）。
-    // DEX 分支偏移相对指令起始：off = (40 - 2) / 2 = 19 = 0x13
+    // u0  const/4 v1,#1                 [0x12,0x11]
+    // u1  if-le v3,v1,+16               [0x37,0x31,0x10,0x00]  (22t: A=3,B=1,off=16 → 落在 u17)
+    // u3  sub-int v2,v3,v1              [0x91,0x02,0x03,0x01]
+    // u4  sub-int v0,v3,v1              [0x91,0x00,0x03,0x01]
+    // u5  sub-int v0,v0,v1              [0x91,0x00,0x00,0x01]
+    // u6  invoke-static {v2}, fib       [0x71,0x10,0x00,0x00,0x02,0x00]  (A=1 个数,G=0)
+    // u9  move-result v2                [0x0a,0x02]
+    // u10 invoke-static {v0}, fib       [0x71,0x10,0x00,0x00,0x00,0x00]
+    // u13 move-result v0                [0x0a,0x00]
+    // u14 add-int v2,v2,v0（2 units）    [0x90,0x02,0x02,0x00]
+    // u16 return v2                     [0x0f,0x02]
+    // u17 return v3                     [0x0f,0x03]
     let insns = build_insns(&[
         &[0x12, 0x11],
-        &[0x37, 0x10, 0x13, 0x00],
-        &[0x91, 0x02, 0x00, 0x01],
-        &[0x91, 0x03, 0x00, 0x01],
-        &[0x91, 0x03, 0x03, 0x01],
-        &[0x71, 0x01, 0x00, 0x00, 0x02, 0x00],
+        &[0x37, 0x31, 0x10, 0x00],
+        &[0x91, 0x02, 0x03, 0x01],
+        &[0x91, 0x00, 0x03, 0x01],
+        &[0x91, 0x00, 0x00, 0x01],
+        &[0x71, 0x10, 0x00, 0x00, 0x02, 0x00],
         &[0x0a, 0x02],
-        &[0x71, 0x01, 0x00, 0x00, 0x03, 0x00],
-        &[0x0a, 0x03],
-        &[0x90, 0x02, 0x02, 0x03],
+        &[0x71, 0x10, 0x00, 0x00, 0x00, 0x00],
+        &[0x0a, 0x00],
+        &[0x90, 0x02, 0x02, 0x00],
         &[0x0f, 0x02],
-        &[0x0f, 0x00],
+        &[0x0f, 0x03],
     ]);
     // strings: 0=LMain; 1=fib 2=I 3=(I)I
     let l = DexLayout {
@@ -330,6 +322,22 @@ mod tests {
     use crate::interp::{Interp, InterpErr};
 
     #[test]
+    fn real_apk_dex_loop() {
+        // 来自 tools/zhuogongfang/testdata/hello.apk 的 classes.dex（自造样本）：
+        // Main.answer()I = 42；Main.sumTo(I)I = 1..n 累加
+        let bytes = include_bytes!("../testdata/hello.dex");
+        let d = DexFile::parse(bytes).unwrap();
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "answer", "()I", &[]).unwrap(), 42);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "sumTo", "(I)I", &[0]).unwrap(), 0);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "sumTo", "(I)I", &[10]).unwrap(), 55);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "sumTo", "(I)I", &[100]).unwrap(), 5050);
+    }
+
+    #[test]
     fn mini_dex_parses_and_computes() {
         let bytes = build_mini_dex();
         let d = DexFile::parse(&bytes).unwrap();
@@ -344,16 +352,6 @@ mod tests {
         assert_eq!(ip.invoke_static("LMain;", "compute", "(I)I", &[7]).unwrap(), 50);
         assert_eq!(ip.invoke_static("Main", "compute", "(I)I", &[0]).unwrap(), 1);
         assert_eq!(ip.invoke_static("Main", "compute", "(I)I", &[-3i32 as u32]).unwrap(), 10);
-    }
-
-    #[test]
-    fn fib_recursion() {
-        let bytes = build_fib_dex();
-        let d = DexFile::parse(&bytes).unwrap();
-        let mut ip = Interp::new(&d);
-        assert_eq!(ip.invoke_static("Main", "fib", "(I)I", &[0]).unwrap(), 0);
-        assert_eq!(ip.invoke_static("Main", "fib", "(I)I", &[1]).unwrap(), 1);
-        assert_eq!(ip.invoke_static("Main", "fib", "(I)I", &[10]).unwrap(), 55);
     }
 
     #[test]

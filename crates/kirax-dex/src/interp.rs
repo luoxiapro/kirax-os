@@ -101,11 +101,12 @@ impl<'a> Interp<'a> {
         if m.code_off < 0 {
             return self.native_call(&m, args, &widths);
         }
-        let (insns, registers, _ins_size, _outs) =
+        let (insns, registers, ins_size, _outs) =
             code_insns(self.dex.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
         let _ = insns;
         let mut regs = vec![0u32; registers as usize];
-        let (mut src, mut dst) = (0usize, 0usize);
+        // DEX 口径：入参占用**最后** ins 个寄存器（v(registers-ins) 起），不是从 v0 开始
+        let (mut src, mut dst) = (0usize, (registers as usize).saturating_sub(ins_size as usize));
         for w in &widths {
             if *w == 2 {
                 if src + 1 < args.len() && dst + 1 < regs.len() {
@@ -188,8 +189,8 @@ impl<'a> Interp<'a> {
                 nxt!(if f32 { 3 } else if f16 { 2 } else { 1 })
             }
             0x0a..=0x0c => {
-                // move-result / -wide / -object
-                let a = (inst & 0x0f) as usize;
+                // move-result / -wide / -object（11x：AA 是整字节寄存器号）
+                let a = (inst & 0xff) as usize;
                 let wide = op == 0x0b;
                 let v = self.top().pending_ret.ok_or(InterpErr::BadCode)?;
                 self.set_reg(a, (v & 0xffff_ffff) as u32)?;
@@ -199,19 +200,21 @@ impl<'a> Interp<'a> {
                 nxt!(1)
             }
             0x0e => Step::Ret(0), // return-void
-            0x0f => Step::Ret(self.reg((inst & 0x0f) as usize)? as u64),
+            0x0f => Step::Ret(self.reg((inst & 0xff) as usize)? as u64),
             0x10 => {
-                let a = (inst & 0x0f) as usize;
+                let a = (inst & 0xff) as usize;
                 let lo = self.reg(a)?;
                 let hi = self.reg(a + 1)?;
                 Step::Ret(((hi as u64) << 32) | lo as u64)
             }
-            0x11 => Step::Ret(self.reg((inst & 0x0f) as usize)? as u64),
+            0x11 => Step::Ret(self.reg((inst & 0xff) as usize)? as u64),
 
             // ---------- 常量 ----------
             0x12 => {
-                let a = (inst & 0x0f) as usize;
-                let b = ((inst >> 4) as i8) as i32;
+                // 11n：A 在高半字节，lit4 在低半字节（有符号）
+                let a = (inst >> 4) as usize;
+                let lit = (inst & 0x0f) as i32;
+                let b = (lit << 28) >> 28;
                 self.set_reg(a, b as u32)?;
                 nxt!(1)
             }
@@ -317,8 +320,9 @@ impl<'a> Interp<'a> {
 
             // ---------- if-test（22t，2 units：A/B 在 inst 高低半字节，off=word1） ----------
             0x32..=0x37 => {
-                let a = (inst & 0x0f) as usize;
-                let b = (inst >> 4) as usize;
+                // 22t：A 高半字节、B 低半字节（顺序决定 lt/gt 的方向）
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
                 let off = (word(insns, pc + 2)? as i16 as i32) * 2;
                 let va = self.reg(a)? as i32;
                 let vb = self.reg(b)? as i32;
@@ -354,8 +358,9 @@ impl<'a> Interp<'a> {
 
             // ---------- 实例字段 iget/iput（22c，2 units：A=word0 低 4、B=word0 高 4，idx=word1） ----------
             0x52..=0x5f => {
-                let a = (inst & 0x0f) as usize;
-                let b = ((inst >> 4) & 0x0f) as usize;
+                // 22c：A 高半字节（值寄存器）、B 低半字节（对象寄存器）
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
                 let fidx = word(insns, pc + 2)? as u32;
                 if op <= 0x58 {
                     let obj = self.reg(b)?;
@@ -384,8 +389,9 @@ impl<'a> Interp<'a> {
 
             // ---------- 一元/转换（12x，1 unit） ----------
             0x7b..=0x8f => {
-                let a = (inst & 0xff) as usize;
-                let b = (inst >> 8) as usize;
+                // 12x：A 高半字节、B 低半字节
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
                 match op {
                     0x7b => {
                         let v = (self.reg(b)? as i32).wrapping_neg() as u32;
@@ -429,7 +435,7 @@ impl<'a> Interp<'a> {
             }
 
             // ---------- 二进制 int（23x，2 units：A=word0 低 8，B=word1 低字节、C=word1 高字节） ----------
-            0x90..=0x9b => {
+            0x90..=0x9a => {
                 let a = (inst & 0xff) as usize;
                 let w1 = word(insns, pc + 2)?;
                 let b = (w1 & 0xff) as usize;
@@ -456,8 +462,9 @@ impl<'a> Interp<'a> {
 
             // ---------- binop/2addr（12x，1 unit） ----------
             0xb0..=0xcf => {
-                let a = (inst & 0x0f) as usize;
-                let b = (inst >> 4) as usize;
+                // 12x：A 高半字节、B 低半字节
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
                 if op <= 0xba {
                     let x = self.reg(a)? as i32;
                     let y = self.reg(b)? as i32;
@@ -476,8 +483,9 @@ impl<'a> Interp<'a> {
 
             // ---------- /lit16（22s，2 units：A=word0 高字节低 4 位、B=高字节高 4 位，lit=word1 16 位） ----------
             0xd0..=0xd7 => {
-                let a = ((inst >> 8) & 0xf) as usize;
-                let b = ((inst >> 12) & 0xf) as usize;
+                // 22s：A 高半字节、B 低半字节
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
                 let lit = word(insns, pc + 2)? as i16 as i32;
                 let x = self.reg(b)? as i32;
                 let v = binop_lit16(op, x, lit)?;
@@ -487,10 +495,11 @@ impl<'a> Interp<'a> {
 
             // ---------- /lit8（22b，2 units） ----------
             0xd8..=0xe2 => {
+                // 22b：AA 是目的寄存器；下一单元高字节是 BB（源寄存器），低字节是 lit8
                 let a = (inst & 0xff) as usize;
                 let w1 = word(insns, pc + 2)?;
-                let b = (w1 & 0xff) as usize;
-                let lit = ((w1 >> 8) as i8) as i32;
+                let b = (w1 >> 8) as usize;
+                let lit = (w1 & 0xff) as i8 as i32;
                 let x = self.reg(b)? as i32;
                 let v = binop_lit8(op, x, lit)?;
                 self.set_reg(a, v as u32)?;
@@ -523,9 +532,9 @@ impl<'a> Interp<'a> {
                         r += *w as usize;
                     }
                 } else {
-                    let count = (inst & 0x0f) as usize;
-                    // 35c：寄存器槽 C..G（半字节），G 在 inst 高 4 位
-                    let slots = (word(insns, pc + 4)? as u32) | (((inst as u32) >> 4) << 16);
+                    // 35c：A（参数个数）在高半字节，G 在低半字节
+                    let count = (inst >> 4) as usize;
+                    let slots = (word(insns, pc + 4)? as u32) | ((inst as u32 & 0x0f) << 16);
                     let mut need = 0usize;
                     for w in &widths {
                         need += *w as usize;
@@ -690,16 +699,15 @@ fn binop_int(op: u8, x: i32, y: i32) -> R<i32> {
     Ok(match op {
         0x90 => x.wrapping_add(y),
         0x91 => x.wrapping_sub(y),
-        0x92 => x.wrapping_sub(y),
-        0x93 => x.wrapping_mul(y),
-        0x94 => if y == 0 { 0 } else { x.wrapping_div(y) },
-        0x95 => if y == 0 { 0 } else { x.wrapping_rem(y) },
-        0x96 => x & y,
-        0x97 => x | y,
-        0x98 => x ^ y,
-        0x99 => x.wrapping_shl(y as u32 & 31),
-        0x9a => x.wrapping_shr(y as u32 & 31),
-        0x9b => ((x as u32).wrapping_shr(y as u32 & 31)) as i32,
+        0x92 => x.wrapping_mul(y),
+        0x93 => if y == 0 { 0 } else { x.wrapping_div(y) },
+        0x94 => if y == 0 { 0 } else { x.wrapping_rem(y) },
+        0x95 => x & y,
+        0x96 => x | y,
+        0x97 => x ^ y,
+        0x98 => x.wrapping_shl(y as u32 & 31),
+        0x99 => x.wrapping_shr(y as u32 & 31),
+        0x9a => ((x as u32).wrapping_shr(y as u32 & 31)) as i32,
         _ => return Err(InterpErr::UnsupportedOp(op)),
     })
 }

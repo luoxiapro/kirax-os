@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""生成一个最小但结构合法的 APK，用来给卓工坊做「真跑」样本。
+
+产出 testdata/hello.apk：
+  AndroidManifest.xml  二进制 AXML（manifest/application/activity + MAIN/LAUNCHER）
+  classes.dex          Lcom/zgf/demo/Main; 两个静态方法
+                         answer()I      -> 42
+                         sumTo(I)I      -> 1+2+...+n
+
+只依赖标准库；DEX 的 checksum/signature 按规范算，方便别的工具也能读。
+"""
+
+import hashlib
+import os
+import struct
+import zipfile
+import zlib
+
+OUT = os.path.join(os.path.dirname(__file__), "..", "testdata", "hello.apk")
+
+
+# ---------- DEX ----------
+class Writer:
+    def __init__(self):
+        self.b = bytearray()
+
+    def pad4(self):
+        while len(self.b) % 4:
+            self.b.append(0)
+
+    def u16(self, v):
+        self.b += struct.pack("<H", v)
+
+    def u32(self, v):
+        self.b += struct.pack("<I", v)
+
+    def raw(self, d):
+        self.b += d
+
+    def here(self):
+        return len(self.b)
+
+
+def uleb(v):
+    out = bytearray()
+    while True:
+        byte = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def mutf8(s):
+    return s.encode("utf-8")
+
+
+def build_dex():
+    strings = [
+        "Lcom/zgf/demo/Main;",  # 0
+        "Ljava/lang/Object;",  # 1
+        "I",  # 2
+        "V",  # 3
+        "answer",  # 4
+        "sumTo",  # 5
+        "()I",  # 6
+        "(I)I",  # 7
+        "Main.java",  # 8
+    ]
+    s_index = {s: i for i, s in enumerate(strings)}
+    types = [
+        s_index["Lcom/zgf/demo/Main;"],
+        s_index["Ljava/lang/Object;"],
+        s_index["I"],
+        s_index["V"],
+    ]
+    # proto: (shorty_idx, return_type_idx, params)
+    protos = [
+        (s_index["()I"], 2, []),
+        (s_index["(I)I"], 2, [2]),
+    ]
+    methods = [
+        (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
+        (0, 1, s_index["sumTo"]),
+    ]
+
+    code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
+        "<HHH", 0x0013, 0x002A, 0x000F
+    )
+    # const/16 v0, 42 ; return v0
+
+    # sumTo: v0=sum v1=i, p0=v2
+    insns = [
+        0x0012,  # const/4 v0, 0
+        0x1112,  # const/4 v1, 1
+        0x1236,  # if-gt v1, v2, +6（22t：高半字节 A，低半字节 B）
+        0x0006,
+        0x01B0,  # add-int/2addr v0, v1（12x：高半字节 A=目的，低半字节 B=源）
+        0x01D8,  # add-int/lit8 v1, v1, 1
+        0x0101,  # add-int/lit8 v1, v1, #1（BB=寄存器, lit8=1）
+        0xFB28,  # goto -5
+        0x000F,  # return v0
+    ]
+    code_sum = struct.pack("<HHHHII", 3, 1, 0, 0, 0, len(insns)) + b"".join(
+        struct.pack("<H", i) for i in insns
+    )
+
+    w = Writer()
+    w.raw(b"\x00" * 0x70)  # header 占位，最后回填
+
+    # string_ids
+    str_off_pos = w.here()
+    w.raw(b"\x00" * (4 * len(strings)))
+    str_offsets = []
+    for s in strings:
+        str_offsets.append(w.here())
+        data = mutf8(s)
+        w.raw(uleb(len(s)) + data + b"\x00")
+    w.pad4()
+
+    # type_ids
+    type_off = w.here()
+    for t in types:
+        w.u32(t)
+
+    # proto_ids
+    proto_off = w.here()
+    proto_param_off_pos = []
+    for shorty, ret, params in protos:
+        w.u32(shorty)
+        w.u32(ret)
+        proto_param_off_pos.append(w.here())
+        w.u32(0)
+
+    # method_ids
+    method_off = w.here()
+    for cls, proto, name in methods:
+        w.u16(cls)
+        w.u16(proto)
+        w.u32(name)
+
+    # type_list for (I)I
+    param_lists = []
+    for idx, (shorty, ret, params) in enumerate(protos):
+        if not params:
+            param_lists.append(0)
+            continue
+        w.pad4()
+        off = w.here()
+        w.u32(len(params))
+        for p in params:
+            w.u16(p)
+        w.pad4()
+        param_lists.append(off)
+
+    # code_item 们
+    code_offs = []
+    for code in (code_answer, code_sum):
+        w.pad4()
+        code_offs.append(w.here())
+        w.raw(code)
+
+    # class_data
+    w.pad4()
+    class_data_off = w.here()
+    w.raw(uleb(0))  # static fields
+    w.raw(uleb(0))  # instance fields
+    w.raw(uleb(len(methods)))  # direct methods
+    w.raw(uleb(0))  # virtual methods
+    prev = 0
+    for i, (cls, proto, name) in enumerate(methods):
+        diff = i - prev
+        prev = i
+        w.raw(uleb(diff))
+        w.raw(uleb(0x0009))  # public static
+        w.raw(uleb(code_offs[i]))
+    w.pad4()
+
+    # class_defs
+    class_def_off = w.here()
+    w.u32(0)  # class_idx
+    w.u32(0x0001)  # public
+    w.u32(1)  # superclass Object
+    w.u32(0)  # interfaces
+    w.u32(s_index["Main.java"])  # source_file
+    w.u32(0)  # annotations
+    w.u32(class_data_off)
+    w.u32(0)  # static_values
+
+    map_off = w.here()
+    w.u32(0)  # map list 留空（解析器不依赖）
+
+    blob = bytearray(w.b)
+    file_size = len(blob)
+
+    # 回填 string_ids offset
+    for i, off in enumerate(str_offsets):
+        struct.pack_into("<I", blob, str_off_pos + i * 4, off)
+    # 回填 proto parameters_off
+    for i, off in enumerate(param_lists):
+        struct.pack_into("<I", blob, proto_param_off_pos[i], off)
+
+    header = bytearray(0x70)
+    header[0:8] = b"dex\n035\x00"
+    struct.pack_into("<I", header, 32, file_size)
+    struct.pack_into("<I", header, 36, 0x70)
+    struct.pack_into("<I", header, 40, 0x12345678)
+    struct.pack_into("<I", header, 44, 0)  # link_size
+    struct.pack_into("<I", header, 48, 0)  # link_off
+    struct.pack_into("<I", header, 52, map_off)
+    struct.pack_into("<I", header, 56, len(strings))
+    struct.pack_into("<I", header, 60, str_off_pos)
+    struct.pack_into("<I", header, 64, len(types))
+    struct.pack_into("<I", header, 68, type_off)
+    struct.pack_into("<I", header, 72, len(protos))
+    struct.pack_into("<I", header, 76, proto_off)
+    struct.pack_into("<I", header, 80, 0)  # field_ids_size
+    struct.pack_into("<I", header, 84, 0)  # field_ids_off
+    struct.pack_into("<I", header, 88, len(methods))
+    struct.pack_into("<I", header, 92, method_off)
+    struct.pack_into("<I", header, 96, 1)  # class_defs_size
+    struct.pack_into("<I", header, 100, class_def_off)
+    struct.pack_into("<I", header, 104, file_size - 0x70)  # data_size
+    struct.pack_into("<I", header, 108, 0x70)  # data_off
+
+    blob[0:0x70] = header
+    digest = hashlib.sha1(bytes(blob[32:])).digest()
+    blob[12:32] = digest
+    checksum = zlib.adler32(bytes(blob[12:])) & 0xFFFFFFFF
+    struct.pack_into("<I", blob, 8, checksum)
+    return bytes(blob), {m[2]: i for i, m in enumerate(methods)}, s_index
+
+
+# ---------- AXML ----------
+def build_axml():
+    strings = [
+        "manifest",
+        "package",
+        "com.zgf.demo",
+        "versionCode",
+        "versionName",
+        "1.0",
+        "application",
+        "label",
+        "Hello",
+        "activity",
+        "name",
+        ".Main",
+        "intent-filter",
+        "action",
+        "android.intent.action.MAIN",
+        "category",
+        "android.intent.category.LAUNCHER",
+    ]
+    idx = {s: i for i, s in enumerate(strings)}
+
+    def start_element(name, attrs):
+        body = bytearray()
+        for aname, value, dtype in attrs:
+            if dtype == 3:
+                raw = idx[value]
+                data_type, data = 0x03, idx[value]
+            else:
+                raw = 0xFFFFFFFF
+                data_type, data = 0x10, int(value)
+            body += struct.pack("<III", 0xFFFFFFFF, idx[aname], raw)
+            body += struct.pack("<HBBI", 8, 0, data_type, data)
+        # header 16 = type/hs/size(8) + line(4) + comment(4)
+        size = 16 + 20 + len(body)
+        head = struct.pack("<HHI", 0x0102, 16, size) + struct.pack("<II", 0, 0xFFFFFFFF)
+        ext = struct.pack("<IIHHHHHH", 0xFFFFFFFF, idx[name], 20, 20, len(attrs), 0, 0, 0)
+        return head + ext + bytes(body)
+
+    def end_element(name):
+        return struct.pack("<HHIIIII", 0x0103, 16, 24, 0, 0xFFFFFFFF, 0xFFFFFFFF, idx[name])
+
+    # consts
+    TYPE_STRING = 3
+    TYPE_INT = 0x10
+
+    nodes = bytearray()
+    nodes += start_element("manifest", [("package", "com.zgf.demo", TYPE_STRING), ("versionCode", "1", TYPE_INT), ("versionName", "1.0", TYPE_STRING)])
+    nodes += start_element("application", [("label", "Hello", TYPE_STRING)])
+    nodes += start_element("activity", [("name", ".Main", TYPE_STRING)])
+    nodes += start_element("intent-filter", [])
+    nodes += start_element("action", [("name", "android.intent.action.MAIN", TYPE_STRING)])
+    nodes += end_element("action")
+    nodes += start_element("category", [("name", "android.intent.category.LAUNCHER", TYPE_STRING)])
+    nodes += end_element("category")
+    nodes += end_element("intent-filter")
+    nodes += end_element("activity")
+    nodes += end_element("application")
+    nodes += end_element("manifest")
+
+    # 字符串池
+    data = bytearray()
+    offsets = []
+    for s in strings:
+        offsets.append(len(data))
+        units = s.encode("utf-16-le")
+        data += struct.pack("<H", len(s)) + units + b"\x00\x00"
+    strings_start = 28 + 4 * len(strings)
+    pool = struct.pack(
+        "<HHIIIIII",
+        0x0001,
+        28,
+        28 + 4 * len(strings) + len(data),
+        len(strings),
+        0,
+        0,
+        strings_start,
+        0,
+    )
+    for o in offsets:
+        pool += struct.pack("<I", o)
+    pool += bytes(data)
+
+    body = bytes(pool) + bytes(nodes)
+    return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
+
+
+def main():
+    dex, m_idx, s = build_dex()
+    axml = build_axml()
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("AndroidManifest.xml", axml)
+        z.writestr("classes.dex", dex)
+    print("wrote", os.path.abspath(OUT), os.path.getsize(OUT), "bytes")
+    print("methods:", {k: v for k, v in m_idx.items()})
+
+
+if __name__ == "__main__":
+    main()

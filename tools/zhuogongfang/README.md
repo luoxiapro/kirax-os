@@ -13,6 +13,7 @@
 - DEX 统计调用 `apkcompat` 的引擎（类/方法/指令数、未实现 opcode），口径与系统内一致
 - 输出 JSON 报告，前端与脚本都能直接吃
 - 转换：`.zgf` 应用包（`meta + icon + apk`，带 crc32 校验），可选导出 `.kir` 转译骨架
+- 运行：`zgf run` 取 `classes.dex` 交给 `kirax-dex` 解释器，直接执行静态方法（下面的实测数字）
 - 兼容性阻碍项如实列出，不美化
 
 ## 用法
@@ -23,6 +24,9 @@ cargo build --release
 ./target/release/zgf inspect app.apk            # 人读报告
 ./target/release/zgf inspect app.apk --json     # 机器读报告
 ./target/release/zgf convert app.apk -o app.zgf --kir app.kir
+./target/release/zgf run app.apk --list                     # 看有哪些可跑方法
+./target/release/zgf run app.apk                            # 自动选第一个静态无参方法
+./target/release/zgf run app.apk --class com.x.Main --method sumTo --proto "(I)I" --args 100
 ```
 
 对 KiraX Studio 自己的 APK（18.1 MB）实测输出：
@@ -39,6 +43,47 @@ DEX 统计  类 1965 / 方法 16439 / 指令 257909
 ```
 
 `.kir` 骨架导出 291347 行（每行 = 地址 | 助记符 | 原始 code units，与 baksmali 口径同构）。
+
+## 真跑字节码（`zgf run`）
+
+`scripts/make-fixture.py` 现场造一个 876 字节的样本 APK（`AndroidManifest.xml` 是二进制 AXML，
+`classes.dex` 里 `Lcom/zgf/demo/Main;` 有两个静态方法），只用 Python 标准库，克隆下来就能复现：
+
+```
+$ ./target/debug/zgf run testdata/hello.apk --list
+Lcom/zgf/demo/Main;  answer  ()I   静态/有字节码
+Lcom/zgf/demo/Main;  sumTo   (I)I  静态/有字节码
+
+$ ./target/debug/zgf run testdata/hello.apk
+自动选择入口：Main.answer()I
+返回 42（0x0000002a）
+
+$ ./target/debug/zgf run testdata/hello.apk --class com.zgf.demo.Main --method sumTo --proto "(I)I" --args 100
+返回 5050（0x000013ba）
+```
+
+这条 `sumTo` 里有常量、`if-gt` 条件分支、`add-int/2addr`、`add-int/lit8`、`goto` 回跳和 `return`，
+也就是解释器的算术、比较、分支、循环、寄存器读写都在真机上跑通了。
+
+同时在 `crates/kirax-dex` 里把这份 `classes.dex` 存成 `testdata/hello.dex`，
+`real_apk_dex_loop` 测试直接断言 `answer()=42 / sumTo(0)=0 / sumTo(10)=55 / sumTo(100)=5050`。
+
+### 顺带修掉的三个解释器真 bug
+
+1. `Inst = w >> 8` 只保留 byte1，原代码多处 `inst >> 8`、`inst >> 12` 恒为 0，
+   半字节解码头全错。已按 DEX 规范统一（22t/22b/22s 的 A 是高半字节、B 是低半字节；
+   35c 的个数是高半字节、G 是低半字节；22b 的 BB 在下一 unit 的高字节）。
+2. **入参寄存器位置**：DEX 规定入参占**最后** `ins_size` 个寄存器 `v(registers-ins)`，
+   原实现从 `v0` 开始拷，于是 `sumTo(100)` 恒返回 0（参数被 `const/4` 覆盖）。
+3. `0x90..` 的 int binop 表从 `0x92` 起整体错位一格（`0x92` 写成 sub、`0x93` 写成 mul…），
+   导致 `mul-int` 执行成 `sub-int`。已对齐规范：`0x90 add / 0x91 sub / 0x92 mul / … / 0x9a ushr`。
+
+## 仍然没做的（运行时的边界）
+
+- 没有 Activity 生命周期、`Context`、`Looper`：`run` 只调静态方法，不跑界面
+- 没有 Java 核心类库（`java.lang.String` 之外基本没有）、没有 `Object` 多态分派
+- 数组、`tries` 异常表、浮点、`packed-switch`/`sparse-switch`、`const-class` 都报 `UnsupportedOp`
+- `resources.arsc` 未解析，图标之外的显示名仍只有资源引用 `@0x7f...`
 
 ## .zgf 容器格式
 
@@ -70,7 +115,8 @@ cargo test        # 1 个 crc32 单测 + 5 个端到端（真实样本 APK）
 ```
 
 端到端覆盖：真实 Manifest 字段、JSON 配平、容器往返、容器篡改拒绝、
-阻碍项必须写明「运行时未实现」。
+阻碍项必须写明「运行时未实现」。`kirax-dex` 另有一组解释器测试，
+其中 `real_apk_dex_loop` 跑的就是 `testdata/hello.apk` 里那份真实 `classes.dex`。
 
 ## 顺手修的一个真 bug
 

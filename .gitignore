@@ -26,6 +26,8 @@ kirax-studio/src-tauri/gen/android/app/src/main/assets/
 *.tar.gz
 *.exe
 *.apk
+# 自造测试样本（tools/zhuogongfang/scripts/make-fixture.py 可重新生成）
+!tools/zhuogongfang/testdata/hello.apk
 *.deb
 
 # 编辑器
