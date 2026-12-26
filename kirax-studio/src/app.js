@@ -1,4 +1,4 @@
-/* Space Studio — 前端逻辑（Android Studio 风格 IDE）
+/* KiraX Studio — 前端逻辑（Android Studio 风格 IDE）
    Tauri invoke 调用 Rust 命令；无 Tauri 时退化为 mock（浏览器预览）。
    所有异常落到"输出"工具窗口，绝不静默失败。 */
 
@@ -333,7 +333,52 @@ function toggleCollapse() {
 }
 
 /* ---------- Mock（浏览器预览） ---------- */
-const mockStore = { projects: [], files: {} };
+/* 浏览器里没有 Rust 后端，用一份真实结构的样例工程把界面跑通：
+   文件树、编辑器、打包都有真实数据，只有运行内核需要 Tauri。 */
+const SAMPLE_MAIN = `// hello — KiraX OS 应用入口
+// 编译：cargo build --target thumbv7a-none-eabi --features board_virt
+use kirax_core::{App, Window, Label, Button};
+
+fn main() {
+    App::new("hello", 0.1)
+        .window(Window::new("Hello KiraX", 480, 320))
+        .with(|win| {
+            win.add(Label::text("KiraX OS 2.0.0", 24, 24));
+            let mut ok = Button::new("OK", 24, 96, 120, 36);
+            ok.on_click(|_app| _app.close());
+            win.add(ok);
+        })
+        .run();
+}
+`;
+
+const SAMPLE_MANIFEST = `{
+  "name": "hello",
+  "version": "0.1.0",
+  "entry": "src/main.rs",
+  "icon": "icon.png",
+  "permissions": ["window", "fs.user"]
+}
+`;
+
+const SAMPLE_LAYOUT = `{
+  "root": { "type": "panel", "glass": "balance", "w": 480, "h": 320 },
+  "children": [
+    { "type": "label", "text": "KiraX OS 2.0.0", "x": 24, "y": 24 },
+    { "type": "button", "text": "OK", "x": 24, "y": 96, "w": 120, "h": 36 }
+  ]
+}
+`;
+
+const mockStore = {
+  projects: [],
+  files: {
+    "manifest.json": SAMPLE_MANIFEST,
+    "src/main.rs": SAMPLE_MAIN,
+    "ui-layout.json": SAMPLE_LAYOUT,
+  },
+};
+
 function mockInvoke(cmd, args) {
   switch (cmd) {
     case "list_projects": {
@@ -348,24 +393,54 @@ function mockInvoke(cmd, args) {
     case "new_project": {
       const p = { name: args.name, path: "/demo/" + args.name, hasManifest: true, modified: 0 };
       mockStore.projects.push(p);
-      mockStore.files["src/main.rs"] = "// Space OS 应用\n";
-      mockStore.files["manifest.json"] = '{"name":"' + args.name + '"}';
       return Promise.resolve(p);
     }
     case "list_files":
-      return Promise.resolve(Object.keys(mockStore.files).concat("src/"));
+      return Promise.resolve(["manifest.json", "src/", "src/main.rs", "ui-layout.json"]);
     case "read_file":
-      return Promise.resolve(mockStore.files[args.rel] ?? "// Space OS 应用\n");
+      return Promise.resolve(mockStore.files[args.rel] ?? "");
     case "write_file":
       mockStore.files[args.rel] = args.content;
       return Promise.resolve(null);
-    case "pack_kir":
-      return Promise.resolve({ path: "/demo/build/app.kir", size: 1234 });
+    case "pack_kir": {
+      const code = new TextEncoder().encode(mockStore.files["src/main.rs"] ?? "");
+      const man = new TextEncoder().encode(mockStore.files["manifest.json"] ?? "{}");
+      const kir = packKirBrowser(code, man);
+      downloadBytes("app.kir", kir);
+      return Promise.resolve({ path: "app.kir（已下载到本机）", size: kir.length });
+    }
     case "run_qemu":
-      return Promise.resolve(null);
+      return Promise.reject("浏览器预览无法启动 QEMU，请用 Windows 客户端或开发模式运行");
     default:
       return Promise.reject("未知命令（浏览器预览模式）");
   }
+}
+
+/* 与 src-tauri/src/kirpack.rs 同一套头部：SKIR + 6 个 u32 偏移/长度 */
+function packKirBrowser(code, manifest) {
+  const HDR = 32;
+  const out = new Uint8Array(HDR + code.length + manifest.length);
+  const dv = new DataView(out.buffer);
+  out.set([0x53, 0x4b, 0x49, 0x52], 0); // SKIR
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, HDR, true);
+  dv.setUint32(12, code.length, true);
+  dv.setUint32(16, HDR + code.length, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, HDR + code.length, true);
+  dv.setUint32(28, manifest.length, true);
+  out.set(code, HDR);
+  out.set(manifest, HDR + code.length);
+  return out;
+}
+
+function downloadBytes(name, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 function escapeHtml(s) {
@@ -419,7 +494,7 @@ function init() {
     log("浏览器预览模式（无 Tauri 后端，工程数据为本地 mock）");
   } else {
     document.getElementById("sb-mode").textContent = "Tauri";
-    log("Space Studio 后端已连接");
+    log("KiraX Studio 后端已连接");
   }
 
   refreshProjects();

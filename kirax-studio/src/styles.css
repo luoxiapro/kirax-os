@@ -1,5 +1,5 @@
 /* ============================================================
-   Space Studio — Android Studio 风格 IDE 布局（Glass 设计语言）
+   KiraX Studio — Android Studio 风格 IDE 布局（Glass 设计语言）
    深空星球主题 + 液态玻璃，禁 emoji，几何矢量图标
    ============================================================ */
 
@@ -188,7 +188,7 @@ body {
 .line-nums {
   width: 42px; padding: 10px 0; text-align: right; flex-shrink: 0;
   font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
-  font-size: 12px; line-height: 1.6; color: rgba(168, 152, 200, 0.4);
+  font-size: 12.5px; line-height: 20px; white-space: pre; color: rgba(168, 152, 200, 0.4);
   border-right: 1px solid var(--panel-line); overflow: hidden; user-select: none;
   background: rgba(0, 0, 0, 0.18);
 }
@@ -197,7 +197,7 @@ body {
   background: transparent; border: none; outline: none; resize: none;
   padding: 10px 14px;
   font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
-  font-size: 12.5px; line-height: 1.6; color: var(--text-main);
+  font-size: 12.5px; line-height: 20px; color: var(--text-main);
   caret-color: var(--accent); white-space: pre; overflow: auto;
 }
 #code-area::placeholder { color: rgba(168, 152, 200, 0.4); }
@@ -205,6 +205,7 @@ body {
 /* ---------- 底部工具窗口（输出） ---------- */
 .tool-window {
   flex: 0 0 auto; border-top: 1px solid var(--panel-line);
+  background: rgba(8, 5, 18, 0.72);
   display: flex; flex-direction: column; min-height: 0;
 }
 .tool-window.collapsed .log { display: none; }
@@ -220,7 +221,7 @@ body {
 }
 .mini-btn:hover { background: rgba(255, 255, 255, 0.12); }
 .log {
-  height: 84px; overflow-y: auto; padding: 6px 10px;
+  height: 99px; overflow-y: auto; padding: 6px 10px;
   font-family: Consolas, monospace; font-size: 11px; line-height: 1.5;
   color: var(--ok); white-space: pre-wrap;
 }

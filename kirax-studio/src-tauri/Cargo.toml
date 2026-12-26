@@ -6,7 +6,7 @@ edition = "2021"
 rust-version = "1.75"
 
 [lib]
-name = "space_studio_lib"
+name = "kirax_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

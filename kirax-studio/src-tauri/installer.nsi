@@ -1,5 +1,5 @@
-; Space Studio — Windows 安装器（NSIS）
-; 深空星球主题图标；产物 SpaceStudio_Setup.exe
+; KiraX Studio — Windows 安装器（NSIS）
+; 深空星球主题图标；产物 KiraXStudio_Setup.exe
 ; 用法：makensis -DSRCROOT=C:\path\to\space-os installer.nsi
 Unicode True
 RequestExecutionLevel admin
@@ -8,14 +8,14 @@ RequestExecutionLevel admin
   !define SRCROOT "."
 !endif
 
-!define APP_NAME "Space Studio"
-!define APP_EXE "SpaceStudio.exe"
+!define APP_NAME "KiraX Studio"
+!define APP_EXE "KiraXStudio.exe"
 !define APP_VERSION "0.1.0"
 
 Name "${APP_NAME}"
-OutFile "dist\SpaceStudio_${APP_VERSION}_setup.exe"
-InstallDir "$PROGRAMFILES64\SpaceStudio"
-InstallDirRegKey HKLM "Software\SpaceStudio" "InstallDir"
+OutFile "dist\KiraXStudio_${APP_VERSION}_setup.exe"
+InstallDir "$PROGRAMFILES64\KiraXStudio"
+InstallDirRegKey HKLM "Software\KiraXStudio" "InstallDir"
 SetCompressor /SOLID lzma
 
 Page directory
@@ -30,15 +30,15 @@ Section "Install"
   File "${SRCROOT}\README.md"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateDirectory "$SMPROGRAMS\Space Studio"
-  CreateShortCut "$SMPROGRAMS\Space Studio\Space Studio.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
-  CreateShortCut "$DESKTOP\Space Studio.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
+  CreateDirectory "$SMPROGRAMS\KiraX Studio"
+  CreateShortCut "$SMPROGRAMS\KiraX Studio\KiraX Studio.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
+  CreateShortCut "$DESKTOP\KiraX Studio.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceStudio" "DisplayName" "${APP_NAME}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceStudio" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceStudio" "Publisher" "Space OS"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceStudio" "DisplayIcon" "$INSTDIR\${APP_EXE}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceStudio" "UninstallString" "$INSTDIR\uninstall.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\KiraXStudio" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\KiraXStudio" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\KiraXStudio" "Publisher" "KiraX OS"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\KiraXStudio" "DisplayIcon" "$INSTDIR\${APP_EXE}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\KiraXStudio" "UninstallString" "$INSTDIR\uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
@@ -46,10 +46,10 @@ Section "Uninstall"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\uninstall.exe"
-  Delete "$SMPROGRAMS\Space Studio\Space Studio.lnk"
-  Delete "$DESKTOP\Space Studio.lnk"
-  RMDir "$SMPROGRAMS\Space Studio"
+  Delete "$SMPROGRAMS\KiraX Studio\KiraX Studio.lnk"
+  Delete "$DESKTOP\KiraX Studio.lnk"
+  RMDir "$SMPROGRAMS\KiraX Studio"
   RMDir "$INSTDIR"
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceStudio"
-  DeleteRegKey HKLM "Software\SpaceStudio"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\KiraXStudio"
+  DeleteRegKey HKLM "Software\KiraXStudio"
 SectionEnd

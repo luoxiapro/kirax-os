@@ -3,5 +3,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    space_studio_lib::run()
+    kirax_studio_lib::run()
 }

@@ -78,17 +78,32 @@ cargo tauri dev   # 需要 tauri-cli
 KiraX Studio 内置可视化 UI 设计器：拖拽玻璃面板 → 导出 .kir 布局 JSON。
 所有 UI 遵循 `../specs/GLASS_DESIGN.md`：三档性能、色值、模糊半径参数表内置于设计器。
 
-## 验证状态
+## 零依赖预览（不需要 Rust、不需要 Tauri）
 
-- [x] `cargo check`（Linux）通过
-- [x] `cargo build --release`（Linux）通过
-- [x] `kirpack` 单测 3/3（打包/解包往返、坏魔数拒绝、空代码段）
-- [x] 前端 JS 语法检查通过
-- [x] 图标（32/128 PNG、ICO、ICNS）已生成
-- [x] **Windows .exe**（PE32+ x86-64，MinGW 交叉编译）已产出 → `src-tauri/dist/KiraXStudio.exe`
-- [x] **Windows 安装器**（NSIS）已产出 → `src-tauri/dist/KiraXStudio_0.1.0_setup.exe`
-- [x] **Android APK**（arm64-v8a/armeabi-v7a/x86_64，已签名）已产出 → `src-tauri/dist/KiraXStudio_0.1.0.apk`
-- [x] **Android 启动崩溃已修复**：补上 `#[cfg_attr(mobile, tauri::mobile_entry_point)]`（Tauri 2 移动端必需，缺失导致 .so 无 JNI 符号、UnsatisfiedLinkError 崩溃）；已用 llvm-readelf 验证三 ABI 各导出 22 个 `Java_com_kiraxos_studio_*` 符号
+```bash
+./scripts/preview.sh 8787
+# 浏览器打开 http://127.0.0.1:8787/index.html
+```
+
+浏览器里没有 Rust 后端，前端会自动切到 mock：一份真实结构的样例工程 `hello`
+（`manifest.json` / `src/main.rs` / `ui-layout.json`）。文件树、编辑器、Ctrl+S、
+打包都能用，打包会在浏览器里按 SKIR 格式生成 `app.kir` 并下载，字节布局与
+`src-tauri/src/kirpack.rs` 完全一致（已逐字节比对）。只有"运行内核"需要 Tauri。
+
+## 验证状态（2026-12-26）
+
+- [x] 品牌统一：界面、状态栏、安装器、Android 应用名、构建脚本全部为 KiraX Studio，无残留 Space 字样
+- [x] 库名 `space_studio_lib` → `kirax_studio_lib`（`Cargo.toml` + `main.rs`）
+- [x] 前端语法检查（`node --check`）通过
+- [x] 浏览器预览实跑：工程打开、文件切换、Glass 三档切换、打包出 `app.kir`（0.6 KB）均有截图
+- [x] `kirpack` 单测 3/3 通过（打包/解包往返、坏魔数拒绝、空代码段）
+- [x] Rust 打包器与前端 `packKirBrowser` 输出逐字节一致（123 字节十六进制完全相同）
+- [ ] Windows `.exe` / MSI：本机无 mingw-w64 与 MSVC，需在 Windows 上 `scripts/build-windows.ps1` 重新产出
+- [ ] Android APK：本机无 Android SDK/NDK，需按下方命令重新产出
+
+旧品牌（SpaceStudio）时期的二进制已从 `src-tauri/dist/` 移除，避免与 KiraX 品牌混用；
+历史产物仍在 `src-tauri/target/x86_64-pc-windows-gnu/release/` 与
+`src-tauri/gen/android/app/build/outputs/`，仅供比对，不再作为发行件。
 
 ## 实际构建记录（2026-09-26，Linux 主机交叉构建）
 

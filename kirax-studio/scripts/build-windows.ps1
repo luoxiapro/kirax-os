@@ -1,9 +1,9 @@
-# Space Studio — Windows 原生构建脚本（PowerShell）
+# KiraX Studio — Windows 原生构建脚本（PowerShell）
 # 前置：安装 Rust MSVC 工具链 + VS Build Tools (C++ workload) + WebView2
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 $ErrorActionPreference = "Stop"
 
-Write-Host "==== Space Studio Windows (MSVC) 构建 ====" -ForegroundColor Cyan
+Write-Host "==== KiraX Studio Windows (MSVC) 构建 ====" -ForegroundColor Cyan
 
 # 1. 添加 MSVC target
 rustup target add x86_64-pc-windows-msvc
@@ -20,7 +20,7 @@ cargo tauri icon src-tauri/icons/128x128.png
 # 4. 构建（NSIS 安装器 + 便携 exe）
 cargo tauri build --target x86_64-pc-windows-msvc
 
-$exe = "src-tauri\target\x86_64-pc-windows-msvc\release\SpaceStudio.exe"
+$exe = "src-tauri\target\x86_64-pc-windows-msvc\release\KiraXStudio.exe"
 if (Test-Path $exe) {
     Write-Host "构建成功: $exe" -ForegroundColor Green
     Get-Item $exe | Select-Object Length, LastWriteTime
