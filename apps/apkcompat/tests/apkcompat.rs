@@ -96,7 +96,7 @@ fn make_manifest_axml(package: &str) -> Vec<u8> {
         utf16_data.push(l as u16); // 长度前缀
         utf16_data.extend_from_slice(&v); // 字符
         utf16_data.push(0); // null 结尾
-        cur += 1 + l + 1; // len + chars + null
+        cur += (1 + l + 1) * 2; // 字节：len(u16) + chars + null(u16)
     }
     let strings_start = 28 + offsets.len() * 4;
     // 布局：type@0(4) headerSize@4(2)=28 size@6(4) stringCount@10(4)

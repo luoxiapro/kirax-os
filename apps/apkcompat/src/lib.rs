@@ -347,8 +347,9 @@ pub fn parse_manifest_xml(axml: &[u8]) -> Result<ManifestInfo> {
                 off += 4;
             }
             for off in offsets {
-                let byte_off = if utf8 { off } else { off * 2 };
-                let s = read_pool_string(axml, base + strings_start + byte_off, utf8)?;
+                // AOSP 口径：字符串池偏移对 UTF-8 / UTF-16 都是字节偏移。
+                // 早期按 u16 单位乘 2，遇到真实 UTF-16 池（如 KiraX Studio 自己的 APK）就整体越界。
+                let s = read_pool_string(axml, base + strings_start + off, utf8)?;
                 strings.push(s);
             }
             found_pool = true;

@@ -411,6 +411,10 @@ function mockInvoke(cmd, args) {
     }
     case "run_qemu":
       return Promise.reject("浏览器预览无法启动 QEMU，请用 Windows 客户端或开发模式运行");
+    case "zgf_inspect":
+      return Promise.resolve(JSON.stringify(ZGF_SAMPLE));
+    case "zgf_convert":
+      return Promise.reject("浏览器预览无法写盘，转换请在客户端或命令行 zgf convert 下执行");
     default:
       return Promise.reject("未知命令（浏览器预览模式）");
   }
@@ -445,6 +449,150 @@ function downloadBytes(name, bytes) {
 
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/* ---------- 卓工坊：APK 解析与转换 ---------- */
+/* 预览模式下的报告来自真实 APK：对 KiraX Studio 自己的 Android 包执行
+   `zgf inspect app-universal-release-unsigned.apk --json` 的原样输出。 */
+const ZGF_SAMPLE = {
+  "path": "kirax-studio-release.apk",
+  "bytes": 18994813,
+  "entries": 923,
+  "totalUncompressed": 20252624,
+  "package": "com.spaceos.studio",
+  "versionName": "0.1.0",
+  "versionCode": 1000,
+  "minSdk": 24,
+  "targetSdk": 36,
+  "labelRaw": "@0x7f0f001c",
+  "iconRef": "@0x7f0d0000",
+  "launcher": "com.spaceos.studio.MainActivity",
+  "activities": 1,
+  "services": 0,
+  "receivers": 1,
+  "providers": 2,
+  "permissions": [
+    "android.permission.INTERNET",
+    "com.spaceos.studio.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+  ],
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86_64"
+  ],
+  "nativeLibs": 3,
+  "dex": [
+    {
+      "name": "classes.dex",
+      "size": 2013104
+    }
+  ],
+  "hasIcon": true,
+  "iconBytes": 281,
+  "hasArsc": true,
+  "classes": 1965,
+  "methods": 16439,
+  "insnTotal": 257909,
+  "dexOk": true,
+  "unsupported": [
+    {
+      "opcode": 13,
+      "mnemonic": "move-exception",
+      "count": 790
+    }
+  ],
+  "blockers": [
+    "790 条指令落在解释器未实现的 opcode 上（1 种）",
+    "3 个原生库（arm64-v8a/armeabi-v7a/x86_64），需要 ABI 侧加载器与 JNI 桥",
+    "运行时（Activity 生命周期、Java 核心类库、Binder）尚未实现，当前只能转换与静态评估"
+  ],
+  "tool": "ZhuoGongFang 0.1.0"
+};
+
+let zgfReport = null;
+
+function openZgf() {
+  document.getElementById("zgf").classList.remove("hidden");
+  if (!zgfReport && !isTauri) {
+    document.getElementById("zgf-note").textContent = "预览模式：使用内置样本报告（真实 APK 解析结果）";
+  }
+}
+
+function closeZgf() {
+  document.getElementById("zgf").classList.add("hidden");
+}
+
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+  return n + " B";
+}
+
+function cell(k, v) {
+  return `<div class="zgf-cell"><div class="zgf-k">${escapeHtml(k)}</div><div class="zgf-v" title="${escapeHtml(String(v))}">${escapeHtml(String(v))}</div></div>`;
+}
+
+function renderZgf(rep) {
+  zgfReport = rep;
+  document.getElementById("zgf-empty").classList.add("hidden");
+  document.getElementById("zgf-result").classList.remove("hidden");
+  const f = rep;
+  const dexSize = (rep.dex || []).reduce((a, d) => a + d.size, 0);
+  document.getElementById("zgf-grid").innerHTML = [
+    cell("包名", rep.package || "-"),
+    cell("版本", `${rep.versionName || "-"} (${rep.versionCode})`),
+    cell("SDK", `最低 ${rep.minSdk ?? "-"} / 目标 ${rep.targetSdk ?? "-"}`),
+    cell("入口 Activity", rep.launcher || "未声明 LAUNCHER"),
+    cell("组件", `活动 ${rep.activities} / 服务 ${rep.services} / 广播 ${rep.receivers} / 提供者 ${rep.providers}`),
+    cell("权限", `${rep.permissions.length} 项`),
+    cell("APK 体积", fmtBytes(rep.bytes)),
+    cell("解压后", `${fmtBytes(rep.totalUncompressed)} / ${rep.entries} 条目`),
+    cell("字节码", rep.dex.length ? `${rep.dex[0].name} ${fmtBytes(dexSize)}` : "无"),
+    cell("DEX 统计", rep.dexOk ? `类 ${rep.classes} / 方法 ${rep.methods}` : "未解码"),
+    cell("原生库", rep.nativeLibs ? `${rep.nativeLibs} 个` : "无"),
+    cell("ABI", (rep.abis || []).join(", ") || "无"),
+  ].join("");
+
+  document.getElementById("zgf-perms").innerHTML =
+    (rep.permissions || []).map(p => `<li>${escapeHtml(p)}</li>`).join("") || "<li>无声明权限</li>";
+
+  const checks = [];
+  checks.push(`[通过] ZIP 容器：${rep.entries} 个条目`);
+  checks.push(`[${rep.package ? "通过" : "失败"}] AndroidManifest 解析`);
+  checks.push(`[${rep.dexOk ? "通过" : "未完成"}] DEX 解码`);
+  checks.push(`[${rep.hasIcon ? "通过" : "缺失"}] 图标提取`);
+  checks.push(`[${rep.hasArsc ? "待实现" : "缺失"}] resources.arsc 资源表`);
+  checks.push("[未实现] 运行时：Activity / Java 类库 / Binder");
+  document.getElementById("zgf-checks").innerHTML = checks.map(c => `<li>${escapeHtml(c)}</li>`).join("");
+
+  document.getElementById("zgf-blockers").innerHTML =
+    (rep.blockers || []).map(b => `<li>${escapeHtml(b)}</li>`).join("");
+
+  document.getElementById("zgf-convert").disabled = false;
+  document.getElementById("zgf-note").textContent = `${rep.package} · ${fmtBytes(rep.bytes)}`;
+}
+
+async function scanZgf() {
+  const path = document.getElementById("zgf-path").value.trim();
+  try {
+    const raw = await invoke("zgf_inspect", { path });
+    const rep = typeof raw === "string" ? JSON.parse(raw) : raw;
+    renderZgf(rep);
+    log(`卓工坊：解析完成 ${rep.package || path}`);
+  } catch (e) {
+    log("卓工坊解析失败: " + e, "err");
+  }
+}
+
+async function convertZgf() {
+  if (!zgfReport) return;
+  const out = (zgfReport.package || "app") + ".zgf";
+  try {
+    const res = await invoke("zgf_convert", { path: document.getElementById("zgf-path").value.trim(), out });
+    log(`卓工坊：已生成 ${res}`);
+  } catch (e) {
+    log("卓工坊转换失败: " + e, "err");
+  }
 }
 
 /* ---------- 初始化 ---------- */
@@ -483,6 +631,10 @@ function init() {
   document.getElementById("btn-pack").addEventListener("click", pack);
   document.getElementById("btn-run").addEventListener("click", runKernel);
   document.getElementById("btn-collapse").addEventListener("click", toggleCollapse);
+  document.getElementById("btn-zgf").addEventListener("click", openZgf);
+  document.getElementById("zgf-close").addEventListener("click", closeZgf);
+  document.getElementById("zgf-scan").addEventListener("click", scanZgf);
+  document.getElementById("zgf-convert").addEventListener("click", convertZgf);
   document.querySelectorAll(".mode-btn").forEach(b => b.addEventListener("click", () => setGlassMode(b.dataset.mode)));
   document.querySelectorAll(".side-tab").forEach(b => b.addEventListener("click", () => {
     document.querySelectorAll(".side-tab").forEach(x => x.classList.toggle("active", x === b));

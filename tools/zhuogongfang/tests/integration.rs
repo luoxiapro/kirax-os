@@ -1,0 +1,82 @@
+//! 端到端测试：用仓库里真实的样本 APK 跑完整链路（ZIP → Manifest → DEX → 报告 → 容器）。
+
+use std::path::PathBuf;
+use zhuogongfang::package;
+use zhuogongfang::report::ApkReport;
+
+fn sample_apk() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/apkcompat/testdata/sample.apk")
+}
+
+#[test]
+fn parses_real_manifest_fields() {
+    let (rep, _icon, raw) = ApkReport::load(sample_apk().to_str().unwrap()).expect("样本 APK 应能解析");
+    assert_eq!(rep.facts.package, "com.pianshu.app");
+    assert_eq!(rep.facts.min_sdk, Some(24));
+    assert_eq!(rep.facts.target_sdk, Some(34));
+    assert!(rep.facts.launcher.ends_with("MainActivity"), "入口: {}", rep.facts.launcher);
+    assert!(rep.facts.permissions.iter().any(|p| p.ends_with("INTERNET")));
+    assert!(!raw.is_empty());
+    assert!(rep.dex_ok, "DEX 应能解码: {}", rep.dex_error);
+    assert!(rep.classes > 0);
+}
+
+#[test]
+fn report_json_is_well_formed() {
+    let (rep, _icon, _raw) = ApkReport::load(sample_apk().to_str().unwrap()).unwrap();
+    let json = rep.to_json();
+    assert!(json.starts_with('{') && json.ends_with('}'));
+    assert!(json.contains("\"package\":\"com.pianshu.app\""));
+    assert!(json.contains("\"blockers\":["));
+    // 括号配平，避免生成半截 JSON 给前端
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for c in json.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0);
+}
+
+#[test]
+fn package_container_roundtrip() {
+    let (rep, icon, raw) = ApkReport::load(sample_apk().to_str().unwrap()).unwrap();
+    let meta = rep.to_json();
+    let pkg = package::build(meta.as_bytes(), &icon, &raw);
+    assert_eq!(&pkg[0..4], b"ZGF1");
+    let opened = package::open(&pkg).expect("容器应能读回");
+    assert_eq!(opened.meta, meta.as_bytes());
+    assert_eq!(opened.icon, icon.as_slice());
+    assert_eq!(opened.apk, raw.as_slice());
+}
+
+#[test]
+fn corrupted_container_rejected() {
+    let mut pkg = package::build(b"{}", b"", b"APKDATA");
+    let last = pkg.len() - 1;
+    pkg[last] ^= 0xFF;
+    assert!(package::open(&pkg).is_err());
+}
+
+#[test]
+fn blockers_mention_missing_runtime() {
+    let (rep, _icon, _raw) = ApkReport::load(sample_apk().to_str().unwrap()).unwrap();
+    let b = rep.blockers();
+    assert!(b.iter().any(|x| x.contains("运行时")), "阻碍项应如实说明运行时未实现: {:?}", b);
+}

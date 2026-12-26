@@ -1,0 +1,17 @@
+[package]
+name = "zhuogongfang"
+version = "0.1.0"
+edition = "2021"
+description = "卓工坊：APK 解析、兼容性评估与 KiraX OS 应用包转换"
+
+[lib]
+name = "zhuogongfang"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zgf"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+apkcompat = { path = "../../apps/apkcompat" }

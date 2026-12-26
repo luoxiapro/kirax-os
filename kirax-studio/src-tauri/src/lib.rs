@@ -184,6 +184,27 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// 卓工坊：解析 APK，返回 JSON 报告（与命令行 zgf inspect --json 同源）
+#[tauri::command]
+fn zgf_inspect(path: String) -> Result<String, String> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err("请先选择 APK 文件".into());
+    }
+    let (rep, _icon, _raw) = zhuogongfang::report::ApkReport::load(p)?;
+    Ok(rep.to_json())
+}
+
+/// 卓工坊：把 APK 转成 .zgf 应用包（meta + 图标 + 原始 APK）
+#[tauri::command]
+fn zgf_convert(path: String, out: String) -> Result<String, String> {
+    let (rep, icon, raw) = zhuogongfang::report::ApkReport::load(&path)?;
+    let meta = rep.to_json();
+    let pkg = zhuogongfang::package::build(meta.as_bytes(), &icon, &raw);
+    std::fs::write(&out, &pkg).map_err(|e| format!("写入 {} 失败: {}", out, e))?;
+    Ok(format!("{}({} 字节)", out, pkg.len()))
+}
+
 /// 主入口
 /// `mobile_entry_point` 宏在 Android/iOS 构建时生成 JNI_OnLoad 与 Java native 绑定
 /// （wry::android_binding!），缺失会导致 .so 无 JNI 符号、应用启动即崩。
@@ -198,7 +219,9 @@ pub fn run() {
             read_file,
             write_file,
             pack_kir,
-            run_qemu
+            run_qemu,
+            zgf_inspect,
+            zgf_convert
         ])
         .setup(|app| {
             let _ = app.handle();

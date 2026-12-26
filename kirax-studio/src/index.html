@@ -32,6 +32,10 @@
     </div>
 
     <div class="toolbar-actions">
+      <button id="btn-zgf" class="action-btn" title="卓工坊：解析 APK 并转换为 KiraX 应用包">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M14 17h6M17 14v6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        卓工坊
+      </button>
       <button id="btn-pack" class="action-btn primary" title="打包为 .kir 应用">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4 17v3h16v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         打包
@@ -90,6 +94,40 @@
       <span id="sb-mode" class="sb-mode">Tauri</span>
     </span>
   </footer>
+
+  <!-- 卓工坊：APK 解析与转换 -->
+  <div id="zgf" class="zgf hidden">
+    <div class="zgf-card glass-panel">
+      <header class="zgf-head">
+        <div>
+          <div class="zgf-title">卓工坊</div>
+          <div class="zgf-sub">APK 解析 · 兼容性评估 · KiraX 应用包转换</div>
+        </div>
+        <button id="zgf-close" class="mini-btn" title="关闭">×</button>
+      </header>
+      <div class="zgf-body">
+        <div class="zgf-pick">
+          <input id="zgf-path" type="text" spellcheck="false"
+                 placeholder="APK 路径，留空则用内置样本（KiraX Studio 自己的 APK）" />
+          <button id="zgf-scan" class="action-btn primary">解析</button>
+        </div>
+        <div id="zgf-empty" class="zgf-empty">选择一个 APK，查看包名、组件、ABI、DEX 与阻碍项</div>
+        <div id="zgf-result" class="hidden">
+          <div id="zgf-grid" class="zgf-grid"></div>
+          <div class="zgf-cols">
+            <div><h4>权限</h4><ul id="zgf-perms" class="zgf-list"></ul></div>
+            <div><h4>兼容性清单</h4><ul id="zgf-checks" class="zgf-list"></ul></div>
+          </div>
+          <h4>阻碍项</h4>
+          <ul id="zgf-blockers" class="zgf-list blockers"></ul>
+        </div>
+      </div>
+      <footer class="zgf-foot">
+        <span id="zgf-note" class="zgf-note"></span>
+        <button id="zgf-convert" class="action-btn primary" disabled>转换应用包</button>
+      </footer>
+    </div>
+  </div>
 
   <!-- 新建工程模态框 -->
   <div id="modal" class="modal hidden">
