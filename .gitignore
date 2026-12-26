@@ -31,3 +31,6 @@ kirax-studio/src-tauri/gen/android/app/src/main/assets/
 # 编辑器
 .vscode/
 *.swp
+
+# UEFI 打包产物
+arch/x86_64/uefi/esp/

@@ -30,6 +30,61 @@ const GOP_GUID: Guid = Guid {
     d: [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
 };
 
+const LOADED_IMAGE_GUID: Guid = Guid {
+    a: 0x5B1B_31A1,
+    b: 0x9562,
+    c: 0x11d2,
+    d: [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+const SIMPLE_FS_GUID: Guid = Guid {
+    a: 0x964E_5B22,
+    b: 0x6459,
+    c: 0x11d2,
+    d: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+#[repr(C)]
+struct LoadedImage {
+    revision: u32,
+    _pad: u32,
+    parent_handle: Handle,
+    system_table: *mut c_void,
+    device_handle: Handle,
+    file_path: *mut c_void,
+    reserved: *mut c_void,
+    load_options_size: usize,
+    load_options: *mut c_void,
+    image_base: *mut c_void,
+    image_size: u64,
+}
+
+#[repr(C)]
+struct SimpleFs {
+    revision: u64,
+    open_volume: usize,
+}
+
+#[repr(C)]
+struct EfiFile {
+    revision: u64,
+    open: usize,
+    close: usize,
+    delete: usize,
+    read: usize,
+    write: usize,
+    get_position: usize,
+    set_position: usize,
+    get_info: usize,
+    set_info: usize,
+    flush: usize,
+}
+
+type HandleProtocol = unsafe extern "efiapi" fn(Handle, *const Guid, *mut *mut c_void) -> Status;
+type OpenVolume = unsafe extern "efiapi" fn(*mut c_void, *mut *mut c_void) -> Status;
+type FileOpen = unsafe extern "efiapi" fn(*mut c_void, *mut *mut c_void, *const u16, u64, u64) -> Status;
+type FileRead = unsafe extern "efiapi" fn(*mut c_void, *mut usize, *mut u8) -> Status;
+
 #[repr(C)]
 struct TableHeader {
     signature: u64,
@@ -285,6 +340,11 @@ struct KfsEntry {
     size: u32,
 }
 
+const KFS_MAX: usize = 64 * 1024;
+static mut KFS_BUF: [u8; KFS_MAX] = [0; KFS_MAX];
+static mut KFS_LEN: usize = 0;
+static mut KFS_FROM_ESP: bool = false;
+
 static mut KFS: [KfsEntry; 15] = [KfsEntry { name: [0; 24], lba: 0, size: 0 }; 15];
 static mut KFS_COUNT: usize = 0;
 
@@ -292,8 +352,80 @@ fn rd32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
+/// 第一个启动服务阶段做的一件有用的事：从 ESP 上把镜像文件读进内存。
+/// 这样 U 盘启动时镜像跟着 ESP 走，不再依赖编译期打包。
+fn kfs_load_from_esp(image: Handle, st: *mut SystemTable) -> bool {
+    unsafe {
+        let bs = (*st).boot_services;
+        let handle_protocol: HandleProtocol = core::mem::transmute((*bs).handle_protocol);
+
+        let mut li: *mut c_void = core::ptr::null_mut();
+        if handle_protocol(image, &LOADED_IMAGE_GUID, &mut li) != 0 || li.is_null() {
+            return false;
+        }
+        let dev = (*((li as *mut LoadedImage))).device_handle;
+
+        let mut fs: *mut c_void = core::ptr::null_mut();
+        if handle_protocol(dev, &SIMPLE_FS_GUID, &mut fs) != 0 || fs.is_null() {
+            return false;
+        }
+
+        let open_volume: OpenVolume = core::mem::transmute((*(fs as *mut SimpleFs)).open_volume);
+        let mut root: *mut c_void = core::ptr::null_mut();
+        if open_volume(fs, &mut root) != 0 || root.is_null() {
+            return false;
+        }
+
+        // \kiraxfs.img，UCS-2
+        let name: [u16; 13] = [
+            0x5C, 0x6B, 0x69, 0x72, 0x61, 0x78, 0x66, 0x73, 0x2E, 0x69, 0x6D, 0x67, 0,
+        ];
+
+        let open_fn: FileOpen = core::mem::transmute((*(root as *mut EfiFile)).open);
+        let mut file: *mut c_void = core::ptr::null_mut();
+        if open_fn(root, &mut file, name.as_ptr(), 1, 0) != 0 || file.is_null() {
+            return false;
+        }
+
+        let read_fn: FileRead = core::mem::transmute((*(file as *mut EfiFile)).read);
+        let mut total = 0usize;
+        loop {
+            if total >= KFS_MAX {
+                break;
+            }
+            let mut chunk = KFS_MAX - total;
+            let buf = core::ptr::addr_of_mut!(KFS_BUF) as *mut u8;
+            if read_fn(file, &mut chunk, buf.add(total)) != 0 {
+                break;
+            }
+            if chunk == 0 {
+                break;
+            }
+            total += chunk;
+        }
+        KFS_LEN = total;
+
+        let close_fn: unsafe extern "efiapi" fn(*mut c_void) -> Status =
+            core::mem::transmute((*(file as *mut EfiFile)).close);
+        close_fn(file);
+
+        KFS_FROM_ESP = total >= 512;
+        KFS_FROM_ESP
+    }
+}
+
+fn kfs_image() -> &'static [u8] {
+    unsafe {
+        if KFS_LEN >= 512 {
+            &KFS_BUF[..KFS_LEN]
+        } else {
+            KFS_IMAGE
+        }
+    }
+}
+
 fn kfs_mount() -> bool {
-    let img = KFS_IMAGE;
+    let img = kfs_image();
     if img.len() < 16 || &img[0..4] != b"KXFS" {
         return false;
     }
@@ -567,8 +699,13 @@ fn paint_scene() {
 
 
 fn header_label() -> &'static str {
-    // 目录项数量固定为 12 时用常量，避免运行时拼字符串
-    "KiraFS (12)"
+    unsafe {
+        if KFS_FROM_ESP {
+            "KiraFS (12) - esp"
+        } else {
+            "KiraFS (12) - embedded"
+        }
+    }
 }
 
 fn back_rect() -> (i32, i32, i32, i32) {
@@ -1423,7 +1560,9 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         let stride = (*info).pixels_per_scan_line as i32;
         SCREEN.stride = if stride >= SCREEN.w && stride <= MAX_W as i32 { stride } else { SCREEN.w };
 
+        let from_esp = kfs_load_from_esp(image, st);
         let mounted = kfs_mount();
+        let _ = (from_esp, mounted);
         // 第一帧：证明固件这段代码在自己的栈上真的能画
         paint_scene();
         present_all();

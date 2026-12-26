@@ -90,6 +90,19 @@ format is parsed: magic `KXFS`, entry count, then 32 byte entries of name, LBA a
 size. Double clicking a card opens the file: the content is wrapped to the window
 width and drawn with the built-in 8x16 font, `Back` returns to the list.
 
+## Milestone 5: the image comes off the ESP
+
+The KiraFS image is no longer baked into the binary. Before `ExitBootServices` the
+loader uses the EFI LoadedImage protocol to find its own device handle, opens the
+Simple File System on it, and reads `\kiraxfs.img` into a 64KB buffer. That is the
+same path a USB stick will take, because the image sits next to `BOOTX64.EFI` on
+the ESP.
+
+The embedded copy stays as a fallback. The window header says which one is in use:
+`KiraFS (12) - esp` when the file was read from the FAT volume, `embedded` when it
+was not found, so the two paths can be told apart from a screenshot instead of
+from a log line.
+
 The built-in font only covers ASCII. Bytes >= 0x80 are drawn as a grey block
 instead of being silently dropped, so Chinese files look unmistakably
 "content present, glyph missing" until a Unicode font is packed in.
