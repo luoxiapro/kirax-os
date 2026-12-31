@@ -416,15 +416,6 @@ impl<'a> Interp<'a> {
                     let v = self.reg(r)?;
                     self.array_put(h, i, 0x4b, false, v as u64)?;
                 }
-                {
-                    self.native_log.push(alloc::format!(
-                        "DBG fill n={} slots=0x{:04x} desc={} arr={:?}",
-                        n,
-                        slots,
-                        desc,
-                        self.objects.get(h as usize - 1).map(|o| (o.arr.clone(), o.elem_slots))
-                    ));
-                }
                 self.top_mut().pending_ret = Some(h as u64);
                 nxt!(3)
             }
@@ -432,7 +423,18 @@ impl<'a> Interp<'a> {
                 // fill-array-data（31t，3 units）：用 payload 覆盖数组内容
                 let a = (inst & 0xff) as usize;
                 let off = i32_at(insns, pc + 2)? as i32;
-                let payload = (pc as i32 + off * 2) as usize;
+                let mut payload = (pc as i32 + off * 2) as usize;
+                // 容错：个别打包器不按 code unit 给 offset，向前找 4 字节对齐的 payload 标识
+                if word(insns, payload).unwrap_or(0) != 0x0300 {
+                    let mut q = ((pc + 3) / 4) * 4 + 4;
+                    while q + 8 <= insns.len() {
+                        if word(insns, q).unwrap_or(0) == 0x0300 {
+                            payload = q;
+                            break;
+                        }
+                        q += 4;
+                    }
+                }
                 let h = self.reg(a)?;
                 self.fill_array_data(h, insns, payload)?;
                 nxt!(3)

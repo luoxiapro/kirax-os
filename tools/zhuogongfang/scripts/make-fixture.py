@@ -290,18 +290,23 @@ def build_dex():
 
     # fillProbe：new int[4] + fill-array-data{7,8,9,10} → 循环求和 34
     fill_units = [
-        0x0412,                        # u0 const/4 v0, 4（数组长度；A 在高半字节）
-        0x1023, 4,                    # u1-2 new-array v1, v0, [I
-        0x0126, 0x0010,                # u3-4 fill-array-data v1, +13 units → payload u16
-        0x0012,                        # u5 const/4 v0, 0（累加器）
-        0x2012,                        # u6 const/4 v2, 0（下标）
-        0x0344, 0x0200,                # u7-8  aget v3, v1, v2
-        0x03B0,                        # u9  add-int/2addr v0, v3
-        0x02D8, 0x0201,                # u10-11 add-int/lit8 v2, v2, 1
-        0x3412,                        # u12 const/4 v3, 4
-        0x3234, 0xFFFA,                # u13-14 if-lt v2, v3, -6 units → u7
-        0x000F,                        # u15 return v0
-        # u16 payload：ident / width / size / data
+        0x0412,                        # u0  const/4 v0, 4
+        0x1023, 4,                     # u1-2 new-array v1, v0, [I
+        0x0126, 0x0014, 0x0000,        # u3-5 fill-array-data v1, +20 units -> payload u23（offset 是 32 位）
+        0x0012,                        # u6  const/4 v0, 0
+        0x2012,                        # u7  const/4 v2, 0
+        0x0344, 0x0201,                # u8-9  aget v3, v1, v2
+        0x03B0,                        # u10 add-int/2addr v0, v3
+        0x2112,                        # u11 const/4 v2, 1
+        0x0344, 0x0201,                # u12-13 aget v3, v1, v2
+        0x03B0,                        # u14 add-int/2addr v0, v3
+        0x2212,                        # u15 const/4 v2, 2
+        0x0344, 0x0201,                # u16-17 aget v3, v1, v2
+        0x03B0,                        # u18 add-int/2addr v0, v3
+        0x2312,                        # u19 const/4 v2, 3
+        0x0344, 0x0201,                # u20-21 aget v3, v1, v2
+        0x03B0,                        # u22 add-int/2addr v0, v3
+        0x000F,                        # u23 return v0
         0x0300, 0x0004, 0x0004, 0x0000,
         7 & 0xFFFF, (7 >> 16) & 0xFFFF,
         8 & 0xFFFF, (8 >> 16) & 0xFFFF,
