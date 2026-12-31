@@ -73,6 +73,23 @@ def build_dex():
         "pick",  # 11
         "arrProbe",  # 12
         "catchProbe",  # 13
+        "Landroid/os/Bundle;",  # 14
+        "Ljava/lang/StringBuilder;",  # 15
+        "Ljava/lang/String;",  # 16
+        "Ljava/lang/Integer;",  # 17
+        "<init>",  # 18
+        "append",  # 19
+        "toString",  # 20
+        "length",  # 21
+        "onCreate",  # 22
+        "(Landroid/os/Bundle;)V",  # 23
+        "()Ljava/lang/StringBuilder;",  # 24
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",  # 25
+        "()Ljava/lang/String;",  # 26
+        "(I)Ljava/lang/String;",  # 27
+        "(I)Ljava/lang/StringBuilder;",  # 28
+        "KiraX ",  # 29
+        "()V",  # 30
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -81,11 +98,23 @@ def build_dex():
         s_index["I"],
         s_index["V"],
         s_index["[I"],
+        s_index["Landroid/os/Bundle;"],
+        s_index["Ljava/lang/StringBuilder;"],
+        s_index["Ljava/lang/String;"],
+        s_index["Ljava/lang/Integer;"],
     ]
     # proto: (shorty_idx, return_type_idx, params)
+    BUNDLE, SB, STR, INT = 5, 6, 7, 8
     protos = [
-        (s_index["()I"], 2, []),
-        (s_index["(I)I"], 2, [2]),
+        (s_index["()I"], 2, []),                          # 0 ()I
+        (s_index["(I)I"], 2, [2]),                        # 1 (I)I
+        (s_index["(Landroid/os/Bundle;)V"], 3, [BUNDLE]),  # 2 onCreate 原型
+        (s_index["()Ljava/lang/StringBuilder;"], SB, []),  # 3
+        (s_index["(Ljava/lang/String;)Ljava/lang/StringBuilder;"], SB, [STR]),  # 4
+        (s_index["()Ljava/lang/String;"], STR, []),        # 5
+        (s_index["(I)Ljava/lang/String;"], STR, [2]),      # 6
+        (s_index["(I)Ljava/lang/StringBuilder;"], SB, [2]),  # 7
+        (s_index["()V"], 3, []),                          # 8 构造器原型
     ]
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
@@ -94,6 +123,16 @@ def build_dex():
         (0, 1, s_index["pick"]),
         (0, 1, s_index["arrProbe"]),
         (0, 1, s_index["catchProbe"]),
+        (0, 2, s_index["onCreate"]),
+    ]
+    # 外部类的方法只进 method_ids（供 invoke 解析），不进 Main 的 class_data
+    foreign = [
+        (SB, 8, s_index["<init>"]),
+        (SB, 7, s_index["append"]),      # append(I)
+        (SB, 4, s_index["append"]),      # append(String)
+        (SB, 5, s_index["toString"]),
+        (STR, 0, s_index["length"]),
+        (INT, 6, s_index["toString"]),   # Integer.toString(I)
     ]
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
@@ -198,6 +237,33 @@ def build_dex():
         + handler
     )
 
+    # onCreate(Landroid/os/Bundle;)V：真实会碰到的 java.lang 组合
+    #   StringBuilder sb = new StringBuilder(); sb.append("KiraX "); sb.append(String.valueOf(2027));
+    #   int n = sb.toString().length();
+    # method_ids：Main 的 7 个占 0..6，外部方法从 7 起
+    M_INIT, M_APPEND_I, M_APPEND_S, M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = 7, 8, 9, 10, 11, 12
+    oncreate = [
+        0x0022, SB,                       # u0-1 new-instance v0, StringBuilder
+        0x1070, M_INIT, 0x0000,           # u2-4 invoke-direct {v0}, <init>()V
+        0x011A, s_index["KiraX "],        # u5-6 const-string v1, "KiraX "
+        0x206E, M_APPEND_S, 0x0010,       # u7-9 invoke-virtual {v0,v1}, append(String)
+        0x000C,                           # u10 move-result-object v0
+        0x0213, 2027,                     # u11-12 const/16 v2, 2027
+        0x1071, M_INT_TOSTR, 0x0002,      # u13-15 invoke-static {v2}, Integer.toString(I)
+        0x010C,                           # u16 move-result-object v1
+        0x206E, M_APPEND_S, 0x0010,       # u17-19 invoke-virtual {v0,v1}, append(String)
+        0x000C,                           # u20 move-result-object v0
+        0x106E, M_SB_TOSTRING, 0x0000,    # u21-23 invoke-virtual {v0}, toString()
+        0x010C,                           # u24 move-result-object v1
+        0x106E, M_STR_LEN, 0x0000,        # u25-27 invoke-virtual {v1}, String.length()
+        0x020A,                           # u28 move-result v2
+        0x000E,                           # u29 return-void
+    ]
+    # ins=2：this + savedInstanceState（receivers 也算入参）
+    code_oncreate = struct.pack("<HHHHII", 4, 2, 0, 0, 0, len(oncreate)) + b"".join(
+        struct.pack("<H", i) for i in oncreate
+    )
+
     code_pick = struct.pack("<HHHHII", 4, 1, 0, 0, 0, len(pick)) + b"".join(
         struct.pack("<H", i) for i in pick
     )
@@ -231,7 +297,7 @@ def build_dex():
 
     # method_ids
     method_off = w.here()
-    for cls, proto, name in methods:
+    for cls, proto, name in (methods + foreign):
         w.u16(cls)
         w.u16(proto)
         w.u32(name)
@@ -252,7 +318,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)
@@ -313,7 +379,7 @@ def build_dex():
     struct.pack_into("<I", header, 76, proto_off)
     struct.pack_into("<I", header, 80, 0)  # field_ids_size
     struct.pack_into("<I", header, 84, 0)  # field_ids_off
-    struct.pack_into("<I", header, 88, len(methods))
+    struct.pack_into("<I", header, 88, len(methods) + len(foreign))
     struct.pack_into("<I", header, 92, method_off)
     struct.pack_into("<I", header, 96, 1)  # class_defs_size
     struct.pack_into("<I", header, 100, class_def_off)

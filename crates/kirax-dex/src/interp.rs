@@ -9,6 +9,10 @@
 //! - new-instance、monitor(no-op)；throw 终止并报错；Native 桩（Math.abs/max/min）
 //! - 数组：new-array、array-length、aget/aput 全系（含 wide 与 boolean/byte/char/short 语义）
 //! - packed-switch / sparse-switch（payload 按 code unit 定位）
+//! - try/catch（code_tries + catch-all / 带类型处理器）、move-exception、throw
+//! - 最小 java.lang 桩：StringBuilder（append/toString/length）、String（length/charAt/equals）、
+//!   Integer（parseInt/toString/valueOf/intValue）、Object/Throwable.<init>
+//! - 实例调用带 receiver（this 占第一个入参寄存器）、Activity 生命周期入口 launch_activity
 //!
 //! 未实现（报明确错误）：filled-new-array、fill-array-data、异常表（tries）、浮点运算、
 //! 真实多态分派（virtual 按 method_idx 静态解析）、const-class、instance-of。
@@ -50,6 +54,8 @@ pub struct Obj {
     pub arr: Option<Vec<u32>>,
     /// 数组元素占用槽数：1 或 2
     pub elem_slots: u8,
+    /// 字符串内容（String / StringBuilder）；其它对象为 None
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +83,8 @@ pub struct Interp<'a> {
     pub last_op: u8,
     /// 被处理器接住的异常对象（供 move-exception 取用）
     pending_ex: Option<u32>,
+    /// native/桩调用日志（诊断用，例如 "StringBuilder.toString() = KiraX 42"）
+    pub native_log: Vec<String>,
 }
 
 impl<'a> Interp<'a> {
@@ -90,6 +98,7 @@ impl<'a> Interp<'a> {
             last_pc: 0,
             last_op: 0,
             pending_ex: None,
+            native_log: Vec::new(),
         }
     }
 
@@ -106,6 +115,15 @@ impl<'a> Interp<'a> {
     }
 
     pub fn invoke_method(&mut self, mid: u32, args: &[u32], entry: bool) -> R<u64> {
+        self.invoke_full(mid, None, args, entry)
+    }
+
+    /// 实例方法调用：receiver 作为 this 占第一个入参寄存器
+    pub fn invoke_instance(&mut self, mid: u32, recv: u32, args: &[u32], entry: bool) -> R<u64> {
+        self.invoke_full(mid, Some(recv), args, entry)
+    }
+
+    fn invoke_full(&mut self, mid: u32, recv: Option<u32>, args: &[u32], entry: bool) -> R<u64> {
         if entry {
             self.frames.clear();
         }
@@ -119,15 +137,25 @@ impl<'a> Interp<'a> {
             return Err(InterpErr::BadInvoke);
         }
         if m.code_off < 0 {
-            return self.native_call(&m, args, &widths);
+            return self.native_call(&m, recv, args, &widths);
         }
+        // 帧里入参寄存器 = this（若有）+ 参数，宽度表同步
+        let mut all_args: Vec<u32> = Vec::with_capacity(args.len() + 1);
+        let mut all_widths: Vec<u32> = Vec::with_capacity(widths.len() + 1);
+        if let Some(r) = recv {
+            all_args.push(r);
+            all_widths.push(1);
+        }
+        all_args.extend_from_slice(args);
+        all_widths.extend_from_slice(&widths);
+        let (args, widths) = (all_args.as_slice(), all_widths.as_slice());
         let (insns, registers, ins_size, _outs) =
             code_insns(self.dex.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
         let _ = insns;
         let mut regs = vec![0u32; registers as usize];
         // DEX 口径：入参占用**最后** ins 个寄存器（v(registers-ins) 起），不是从 v0 开始
         let (mut src, mut dst) = (0usize, (registers as usize).saturating_sub(ins_size as usize));
-        for w in &widths {
+        for w in widths {
             if *w == 2 {
                 if src + 1 < args.len() && dst + 1 < regs.len() {
                     regs[dst] = args[src];
@@ -612,6 +640,10 @@ impl<'a> Interp<'a> {
                 let m2 = self.dex.method(midx).ok_or(InterpErr::NoSuchMethod)?.clone();
                 let widths = param_widths(&m2.params);
                 let mut arg_regs: Vec<u32> = Vec::new();
+                // static 没有 receiver；virtual/direct/interface/super 的 slot 0 是 this
+                let is_static = matches!(op, 0x71 | 0x77);
+                let base = if is_static { 0usize } else { 1usize };
+                let mut recv_reg = 0usize;
                 if range {
                     let n = inst as usize;
                     let c = word(insns, pc + 4)? as usize;
@@ -619,10 +651,14 @@ impl<'a> Interp<'a> {
                     for w in &widths {
                         need += *w as usize;
                     }
-                    if need > n {
+                    if need + base > n {
                         return Err(InterpErr::BadInvoke);
                     }
                     let mut r = c;
+                    if !is_static {
+                        recv_reg = c;
+                        r = c + 1;
+                    }
                     for w in &widths {
                         arg_regs.push(self.reg(r)?);
                         if *w == 2 {
@@ -638,10 +674,13 @@ impl<'a> Interp<'a> {
                     for w in &widths {
                         need += *w as usize;
                     }
-                    if need > count {
+                    if need + base > count {
                         return Err(InterpErr::BadInvoke);
                     }
-                    let mut slot = 0usize;
+                    if !is_static {
+                        recv_reg = ((slots) & 0x0f) as usize;
+                    }
+                    let mut slot = base;
                     for w in &widths {
                         let r = ((slots >> (slot * 4)) & 0x0f) as usize;
                         arg_regs.push(self.reg(r)?);
@@ -651,7 +690,12 @@ impl<'a> Interp<'a> {
                         slot += *w as usize;
                     }
                 }
-                let ret = self.invoke_method(midx, &arg_regs, false)?;
+                let ret = if is_static {
+                    self.invoke_method(midx, &arg_regs, false)?
+                } else {
+                    let recv = self.reg(recv_reg)?;
+                    self.invoke_instance(midx, recv, &arg_regs, false)?
+                };
                 self.top_mut().pending_ret = Some(ret);
                 nxt!(3)
             }
@@ -767,6 +811,7 @@ impl<'a> Interp<'a> {
             fields: BTreeMap::new(),
             arr: Some(vec![0u32; cap]),
             elem_slots: slots,
+            text: None,
         });
         Ok(self.objects.len() as u32)
     }
@@ -873,14 +918,15 @@ impl<'a> Interp<'a> {
     }
 
     fn alloc_obj(&mut self, class: String) -> u32 {
-        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1 });
+        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None });
         self.objects.len() as u32
     }
 
     fn alloc_string(&mut self, s: String) -> u32 {
+        let keep = s.clone();
         let mut f = BTreeMap::new();
         f.insert(0, str_hash(&s));
-        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1 });
+        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep) });
         self.objects.len() as u32
     }
 
@@ -901,21 +947,8 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
-    /// 调用轨迹（调试）
-    pub fn trace_log(&self) -> Vec<String> {
-        self.frames
-            .iter()
-            .map(|f| {
-                let m = self.dex.method(f.mid).unwrap();
-                m.signature()
-            })
-            .collect()
-    }
-
-    // ---- native 桩（真实实现的最小集） ----
-
-    fn native_call(&mut self, m: &Method, args: &[u32], widths: &[u32]) -> R<u64> {
-        let sig = m.signature();
+    fn native_call(&mut self, m: &Method, recv: Option<u32>, args: &[u32], widths: &[u32]) -> R<u64> {
+        let sig = alloc::format!("{};->{}{}", m.class.trim_end_matches(';'), m.name, m.shorty);
         let arg = |i: usize| -> R<u32> {
             let mut pos = 0usize;
             for (j, w) in widths.iter().enumerate() {
@@ -926,12 +959,157 @@ impl<'a> Interp<'a> {
             }
             Err(InterpErr::BadInvoke)
         };
+        let this = recv.unwrap_or(0);
+        macro_rules! log {
+            ($($t:tt)*) => { self.native_log.push(alloc::format!($($t)*)); };
+        }
         match sig.as_str() {
             "Ljava/lang/Math;->abs(I)I" => Ok((arg(0)? as i32).unsigned_abs() as u64),
             "Ljava/lang/Math;->max(II)I" => Ok(arg(0)?.max(arg(1)?) as u64),
             "Ljava/lang/Math;->min(II)I" => Ok(arg(0)?.min(arg(1)?) as u64),
+            "Ljava/lang/Object;-><init>()V" | "Ljava/lang/Throwable;-><init>()V" => Ok(0),
+
+            "Ljava/lang/StringBuilder;-><init>()V" => {
+                self.set_text(this, String::new())?;
+                Ok(0)
+            }
+            "Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;" => {
+                let v = arg(0)? as i32;
+                self.append_text(this, &alloc::format!("{}", v))?;
+                log!("StringBuilder.append({}) -> this", v);
+                Ok(this as u64)
+            }
+            "Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;" => {
+                let c = char::from_u32(arg(0)? & 0xffff).unwrap_or('?');
+                let mut buf = String::new();
+                buf.push(c);
+                self.append_text(this, &buf)?;
+                Ok(this as u64)
+            }
+            "Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;" => {
+                let s2 = self.text_of(arg(0)?)?;
+                self.append_text(this, &s2)?;
+                log!("StringBuilder.append(\"{}\") -> this", s2);
+                Ok(this as u64)
+            }
+            "Ljava/lang/StringBuilder;->toString()Ljava/lang/String;" => {
+                let s2 = self.text_of(this)?;
+                log!("StringBuilder.toString() = \"{}\"", s2);
+                Ok(self.alloc_string(s2) as u64)
+            }
+            "Ljava/lang/StringBuilder;->length()I" => {
+                let s2 = self.text_of(this)?;
+                Ok(s2.chars().count() as u64)
+            }
+
+            "Ljava/lang/String;->length()I" => {
+                let s2 = self.text_of(this)?;
+                let n = s2.chars().count();
+                log!("String.length(\"{}\") = {}", s2, n);
+                Ok(n as u64)
+            }
+            "Ljava/lang/String;->charAt(I)C" => {
+                let s2 = self.text_of(this)?;
+                let i = arg(0)? as usize;
+                Ok(s2.chars().nth(i).map(|c| c as u32).unwrap_or(0) as u64)
+            }
+            "Ljava/lang/String;->equals(Ljava/lang/Object;)Z" => {
+                let a = self.text_of(this)?;
+                let b = self.text_of(arg(0)?)?;
+                Ok(if a == b { 1 } else { 0 })
+            }
+
+            "Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I" => {
+                let s2 = self.text_of(arg(0)?)?;
+                let v: i32 = s2.trim().parse().unwrap_or(0);
+                log!("Integer.parseInt(\"{}\") = {}", s2, v);
+                Ok(v as u32 as u64)
+            }
+            "Ljava/lang/Integer;->toString(I)Ljava/lang/String;" => {
+                let v = arg(0)? as i32;
+                let s2 = alloc::format!("{}", v);
+                log!("Integer.toString({}) = \"{}\"", v, s2);
+                Ok(self.alloc_string(s2) as u64)
+            }
+            "Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;" => {
+                let v = arg(0)?;
+                let h = self.alloc_obj(String::from("Ljava/lang/Integer;"));
+                self.set_instance_field(h, 0, v)?;
+                Ok(h as u64)
+            }
+            "Ljava/lang/Integer;->intValue()I" => Ok(self.instance_field(this, 0)? as u64),
             _ => Err(InterpErr::NoSuchMethod),
         }
+    }
+
+    fn text_of(&self, h: u32) -> R<String> {
+        if h == 0 {
+            return Ok(String::new());
+        }
+        let o = self.objects.get(h as usize - 1).ok_or(InterpErr::BadObject)?;
+        Ok(o.text.clone().unwrap_or_default())
+    }
+
+    fn set_text(&mut self, h: u32, t: String) -> R<()> {
+        let o = self.objects.get_mut(h as usize - 1).ok_or(InterpErr::BadObject)?;
+        o.text = Some(t);
+        Ok(())
+    }
+
+    fn append_text(&mut self, h: u32, t: &str) -> R<()> {
+        let o = self.objects.get_mut(h as usize - 1).ok_or(InterpErr::BadObject)?;
+        let buf = o.text.get_or_insert_with(String::new);
+        buf.push_str(t);
+        Ok(())
+    }
+
+    /// 启动一个 Activity：造实例 -> onCreate(Bundle=null) -> 有 onResume 再调
+    pub fn launch_activity(&mut self, class: &str) -> R<Vec<String>> {
+        let mut oncreate = None;
+        let mut onresume = None;
+        for m in &self.dex.methods {
+            let class_ok = m.class == class
+                || (!class.starts_with('L') && m.class.starts_with('L') && type_short(&m.class) == class);
+            if !class_ok {
+                continue;
+            }
+            if m.name == "onCreate" && m.shorty == "(Landroid/os/Bundle;)V" {
+                oncreate = Some(m.idx);
+            }
+            if m.name == "onResume" && m.shorty == "()V" {
+                onresume = Some(m.idx);
+            }
+        }
+        let mid = oncreate.ok_or(InterpErr::NoSuchMethod)?;
+        self.native_log.clear();
+        let cls = self.dex.method(mid).unwrap().class.clone();
+        let obj = self.alloc_obj(cls.clone());
+        let mut out: Vec<String> = Vec::new();
+        out.push(alloc::format!("{}: 造实例 v0 = this（对象句柄 {}）", cls, obj));
+        out.push(String::from("onCreate(Landroid/os/Bundle;)V <- savedInstanceState = null"));
+        self.invoke_instance(mid, obj, &[0], true)?;
+        out.push(String::from("onCreate 返回 void"));
+        if let Some(rm) = onresume {
+            out.push(String::from("onResume()V"));
+            self.invoke_instance(rm, obj, &[], true)?;
+        } else {
+            out.push(String::from("（没有 onResume，跳过）"));
+        }
+        for l in &self.native_log {
+            out.push(alloc::format!("  [native] {}", l));
+        }
+        Ok(out)
+    }
+
+    /// 调用轨迹（调试）
+    pub fn trace_log(&self) -> Vec<String> {
+        self.frames
+            .iter()
+            .map(|f| {
+                let m = self.dex.method(f.mid).unwrap();
+                m.signature()
+            })
+            .collect()
     }
 }
 

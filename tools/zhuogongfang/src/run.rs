@@ -106,6 +106,26 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
 }
 
 /// 没指定方法时，找一个「静态、无参、有字节码」的方法直接跑（演示用）
+/// 启动 Activity：造实例 -> onCreate(Bundle=null) -> onResume()V（若存在）
+pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
+    let bytes = load_dex_bytes(apk)?;
+    let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    let cls = norm_class(activity);
+    if std::env::var("ZGF_DEBUG").is_ok() {
+        for m in &d.methods {
+            println!("DBG idx={} {}", m.idx, m.signature());
+        }
+    }
+    let mut ip = Interp::new(&d);
+    match ip.launch_activity(&cls) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("native 日志: {:?}", ip.native_log);
+            Err(format!("启动失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))
+        }
+    }
+}
+
 pub fn pick_autorun(apk: &str) -> Result<Option<MethodRow>, String> {
     let rows = list(apk)?;
     Ok(rows

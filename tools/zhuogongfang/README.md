@@ -87,11 +87,32 @@ $ ./target/debug/zgf run testdata/hello.apk --class com.zgf.demo.Main --method s
 3. `0x90..` 的 int binop 表从 `0x92` 起整体错位一格（`0x92` 写成 sub、`0x93` 写成 mul…），
    导致 `mul-int` 执行成 `sub-int`。已对齐规范：`0x90 add / 0x91 sub / 0x92 mul / … / 0x9a ushr`。
 
+## 生命周期（`zgf launch`）
+
+`zgf launch` 造一个 Activity 实例，调 `onCreate(Landroid/os/Bundle;)V`（传 null），有 `onResume()V` 再调，
+并把 native 桩的每次调用结果打出来：
+
+```
+$ ./target/debug/zgf launch testdata/hello.apk --activity com.zgf.demo.Main
+Lcom/zgf/demo/Main;: 造实例 v0 = this（对象句柄 1）
+onCreate(Landroid/os/Bundle;)V <- savedInstanceState = null
+onCreate 返回 void
+  [native] StringBuilder.append("KiraX ") -> this
+  [native] Integer.toString(2027) = "2027"
+  [native] StringBuilder.append("2027") -> this
+  [native] StringBuilder.toString() = "KiraX 2027"
+  [native] String.length("KiraX 2027") = 10
+```
+
+方法体里是真实的 DEX 字节码：`new-instance` + `invoke-direct <init>` + 两次 `invoke-virtual append`
++ `invoke-static Integer.toString` + `invoke-virtual toString` + `move-result-object` + `String.length`。
+
 ## 仍然没做的（运行时的边界）
 
 - 没有 Activity 生命周期、`Context`、`Looper`：`run` 只调静态方法，不跑界面
 - 没有 Java 核心类库（`java.lang.String` 之外基本没有）、没有 `Object` 多态分派
-- `filled-new-array` / `fill-array-data`、`tries` 异常表、浮点、`const-class`、`instance-of` 仍报错
+- `filled-new-array` / `fill-array-data`、浮点、`const-class`、`instance-of` 仍报错
+- 只有 `onCreate` / `onResume` 两个生命周期点，没有 `View` 树、`Context` 服务、`Handler`/`Looper`、Binder
 - `resources.arsc` 未解析，图标之外的显示名仍只有资源引用 `@0x7f...`
 
 ## .zgf 容器格式

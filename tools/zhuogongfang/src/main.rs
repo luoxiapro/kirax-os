@@ -16,6 +16,7 @@ fn usage() {
     println!("              [--kir out.kir]         同时导出 .kir 转译骨架");
     println!("  zgf run <app.apk> [--list]            列出可执行方法");
     println!("  zgf run <app.apk> --class C --method M [--proto (I)I] [--args 1,2]");
+    println!("  zgf launch <app.apk> --activity C      走 onCreate / onResume 生命周期");
     println!("                                         在解释器里真正执行该方法");
     println!("  zgf --version");
 }
@@ -113,6 +114,43 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("解析失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "launch" => {
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            let mut activity = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--activity" => {
+                        activity = args.get(i + 1).cloned().unwrap_or_default();
+                        i += 2;
+                    }
+                    other => {
+                        if activity.is_empty() {
+                            activity = other.to_string();
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            if activity.is_empty() {
+                eprintln!("缺少 Activity 类名（--activity com.zgf.demo.Main）");
+                std::process::exit(2);
+            }
+            match run::launch(apk, &activity) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("{}", l);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
                     std::process::exit(1);
                 }
             }

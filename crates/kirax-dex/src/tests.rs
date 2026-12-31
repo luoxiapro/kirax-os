@@ -372,6 +372,19 @@ mod tests {
     }
 
     #[test]
+    fn activity_lifecycle_runs_oncreate() {
+        // onCreate 里真的跑了 StringBuilder.append / Integer.toString / String.length
+        let bytes = include_bytes!("../testdata/hello.dex");
+        let d = DexFile::parse(bytes).unwrap();
+        let mut ip = Interp::new(&d);
+        let log = ip.launch_activity("Lcom/zgf/demo/Main;").unwrap();
+        let joined = log.join("\n");
+        assert!(joined.contains("onCreate 返回 void"), "log = {joined}");
+        assert!(joined.contains("KiraX 2027"), "log = {joined}");
+        assert!(joined.contains("= 10"), "log = {joined}");
+    }
+
+    #[test]
     fn no_such_method() {
         let bytes = build_mini_dex();
         let d = DexFile::parse(&bytes).unwrap();
