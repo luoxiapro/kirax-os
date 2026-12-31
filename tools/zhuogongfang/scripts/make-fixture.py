@@ -68,6 +68,10 @@ def build_dex():
         "()I",  # 6
         "(I)I",  # 7
         "Main.java",  # 8
+        "[I",  # 9
+        "sumArr",  # 10
+        "pick",  # 11
+        "arrProbe",  # 12
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -75,6 +79,7 @@ def build_dex():
         s_index["Ljava/lang/Object;"],
         s_index["I"],
         s_index["V"],
+        s_index["[I"],
     ]
     # proto: (shorty_idx, return_type_idx, params)
     protos = [
@@ -84,6 +89,9 @@ def build_dex():
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
         (0, 1, s_index["sumTo"]),
+        (0, 1, s_index["sumArr"]),
+        (0, 1, s_index["pick"]),
+        (0, 1, s_index["arrProbe"]),
     ]
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
@@ -105,6 +113,68 @@ def build_dex():
     ]
     code_sum = struct.pack("<HHHHII", 3, 1, 0, 0, 0, len(insns)) + b"".join(
         struct.pack("<H", i) for i in insns
+    )
+
+    # sumArr: v0=数组 v1=i v2=和 v3=下标，p0=v4（registers=5, ins=1）
+    #   arr = new int[n]; for (i=1; i<=n; i++) { arr[i-1] = i; sum += arr[i-1]; } return sum
+    arr = [
+        0x1112,        # u0  const/4  v1, 1
+        0x2012,        # u1  const/4  v2, 0
+        0x0423,        # u2  new-array v0, v4, [I（22c：A=0 高、B=4 低）
+        len(types) - 1,  # u3 type_idx = 4 ([I)
+        0x1436,        # u4  if-gt    v1, v4, +12 → 循环出口 u16（A=1, B=4）
+        0x000C,        # u5
+        0x03D8,        # u6  add-int/lit8 v3, v1, #-1（DEX 没有 sub-int/lit8，用加 -1）
+        0x01FF,        # u7  （BB=1, lit8=-1）
+        0x014B,        # u8  aput     v1, v0, v3（23x：A=1, B=0, C=3）
+        0x0300,        # u9
+        0x0344,        # u10 aget     v3, v0, v3（23x：A=3, B=0, C=3）
+        0x0300,        # u11
+        0x23B0,        # u12 add-int/2addr v2, v3（A=2 高、B=3 低）
+        0x01D8,        # u13 add-int/lit8 v1, v1, #1（dest v1）
+        0x0101,        # u14
+        0xF528,        # u15 goto     -11（→ u4，10x 有符号字节）
+        0x020F,        # u16 return   v2
+    ]
+    code_sumarr = struct.pack("<HHHHII", 5, 1, 0, 0, 0, len(arr)) + b"".join(
+        struct.pack("<H", i) for i in arr
+    )
+
+    # pick: packed-switch，1→100、2→200，其余 -1（payload 在 u12，4 字节对齐）
+    pick = [
+        0x032B,        # u0  packed-switch v3, +12 → u12
+        0x000C, 0x0000,  # u1-2 offset（i32）
+        0x0F12,        # u3  const/4  v0, -1（A=0 高、lit4=0xF 低，符号扩展）
+        0x000F,        # u4  return   v0
+        0x0013, 0x0064,  # u5-6 const/16 v0, 100
+        0x000F,        # u7  return   v0
+        0x0013, 0x00C8,  # u8-9 const/16 v0, 200
+        0x000F,        # u10 return   v0
+        0x0000,        # u11 nop（对齐）
+        0x0100,        # u12 payload ident
+        0x0003,        # u13 size = 3
+        0x0001, 0x0000,  # u14-15 first_key = 1
+        0x0005, 0x0000,  # u16-17 target[0] → u5 (100)；switch 目标以 code unit 计
+        0x0008, 0x0000,  # u18-19 target[1] → u8 (200)
+        0x0003, 0x0000,  # u20-21 target[2] → u3 (-1)
+    ]
+    # arrProbe：int[] a = new int[n]; a[0] = 7; return a[0]（registers=3, ins=1 → 参数 v2）
+    probe = [
+        0x1712,          # u0 const/4  v1, 7（A=1 高、lit4=7 低）
+        0x0223,          # u1 new-array v0, v2, [I（A=0, B=2）
+        len(types) - 1,  # u2 type_idx
+        0x014B,          # u3 aput     v1, v0, v0（23x：AA=1 值、BB=0 数组、CC=0 下标）
+        0x0000,          # u4
+        0x0144,          # u5 aget     v1, v0, v0
+        0x0000,          # u6
+        0x010F,          # u7 return   v1
+    ]
+    code_probe = struct.pack("<HHHHII", 3, 1, 0, 0, 0, len(probe)) + b"".join(
+        struct.pack("<H", i) for i in probe
+    )
+
+    code_pick = struct.pack("<HHHHII", 4, 1, 0, 0, 0, len(pick)) + b"".join(
+        struct.pack("<H", i) for i in pick
     )
 
     w = Writer()
@@ -157,7 +227,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)

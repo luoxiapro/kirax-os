@@ -7,9 +7,11 @@
 //! - 方法调用（static/direct/virtual/interface + /range，递归）、返回全系、move-result
 //! - 对象句柄模型 + 实例字段（iget/iput）与静态字段（sget/sput）
 //! - new-instance、monitor(no-op)；throw 终止并报错；Native 桩（Math.abs/max/min）
+//! - 数组：new-array、array-length、aget/aput 全系（含 wide 与 boolean/byte/char/short 语义）
+//! - packed-switch / sparse-switch（payload 按 code unit 定位）
 //!
-//! 未实现（报明确错误）：数组、异常表（tries）、浮点运算、packed/sparse-switch、
-//! 真实多态分派（virtual 按 method_idx 静态解析）、const-class。
+//! 未实现（报明确错误）：filled-new-array、fill-array-data、异常表（tries）、浮点运算、
+//! 真实多态分派（virtual 按 method_idx 静态解析）、const-class、instance-of。
 
 use crate::dex::{code_insns, type_short, DexFile, Method};
 use alloc::collections::BTreeMap;
@@ -28,6 +30,8 @@ pub enum InterpErr {
     Throw,
     BadCode,
     ArrayOpsUnsupported,
+    /// 数组下标越界：(idx, len)
+    ArrayIndexOob(usize, usize),
 }
 
 pub type R<T> = core::result::Result<T, InterpErr>;
@@ -39,6 +43,11 @@ pub struct Obj {
     pub class: String,
     /// 字段槽：key = field_idx
     pub fields: BTreeMap<u32, u32>,
+    /// 数组载荷（非数组为 None）。每个元素占 1 个 u32 槽；
+    /// 宽元素（J/D）按 DEX 口径占 2 个槽，槽数 = len * elem_slots。
+    pub arr: Option<Vec<u32>>,
+    /// 数组元素占用槽数：1 或 2
+    pub elem_slots: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +69,10 @@ pub struct Interp<'a> {
     objects: Vec<Obj>,
     static_fields: BTreeMap<u32, u32>,
     pub max_frames: usize,
+    /// 最近一次执行到的 pc（字节偏移），出错时便于定位
+    pub last_pc: usize,
+    /// 最近一次执行的 opcode
+    pub last_op: u8,
 }
 
 impl<'a> Interp<'a> {
@@ -70,6 +83,8 @@ impl<'a> Interp<'a> {
             objects: Vec::new(),
             static_fields: BTreeMap::new(),
             max_frames: MAX_FRAMES,
+            last_pc: 0,
+            last_op: 0,
         }
     }
 
@@ -135,6 +150,8 @@ impl<'a> Interp<'a> {
             let (insns, _r, _i, _o) =
                 code_insns(self.dex.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
             let pc = top.pc;
+            self.last_pc = pc;
+            self.last_op = (word(insns, pc)? & 0xff) as u8;
             match self.step(&m, insns, pc)? {
                 Step::Next(n) => {
                     self.frames.last_mut().unwrap().pc = n;
@@ -276,7 +293,15 @@ impl<'a> Interp<'a> {
             0x1d | 0x1e => nxt!(1), // monitor-enter / monitor-exit（无并发语义，no-op）
             0x1f => nxt!(2), // check-cast（省略类型校验，语义兼容）
             0x20 => return Err(InterpErr::UnsupportedOp(op)), // instance-of
-            0x21 => return Err(InterpErr::ArrayOpsUnsupported), // array-length
+            0x21 => {
+                // array-length（12x）：A=高（目标）、B=低（数组）
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
+                let h = self.reg(b)?;
+                let len = self.array_len(h)?;
+                self.set_reg(a, len as u32)?;
+                nxt!(1)
+            }
             0x22 => {
                 // new-instance（21c，2 units）
                 let a = (inst & 0xff) as usize;
@@ -286,7 +311,19 @@ impl<'a> Interp<'a> {
                 self.set_reg(a, h)?;
                 nxt!(2)
             }
-            0x23 | 0x24 | 0x25 | 0x26 => return Err(InterpErr::ArrayOpsUnsupported), // new-array / filled-new-array 系 / fill-array-data
+            0x23 => {
+                // new-array（22c，2 units）：A=高半字节（目标）、B=低半字节（长度）、type=word1
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
+                let t = word(insns, pc + 2)? as usize;
+                let ty = self.dex.types.get(t).cloned().unwrap_or_default();
+                let len = self.reg(b)?;
+                let h = self.alloc_array(ty, len as usize)?;
+                self.set_reg(a, h)?;
+                nxt!(2)
+            }
+            0x24 | 0x25 => return Err(InterpErr::ArrayOpsUnsupported), // filled-new-array（需要随后的 move-result 变长结果）
+            0x26 => return Err(InterpErr::ArrayOpsUnsupported), // fill-array-data
             0x27 => return Err(InterpErr::Throw),
 
             // ---------- goto ----------
@@ -302,7 +339,20 @@ impl<'a> Interp<'a> {
                 let off = i32_at(insns, pc + 2)? * 2;
                 Step::Next((pc as i32 + off) as usize)
             }
-            0x2b | 0x2c => return Err(InterpErr::UnsupportedOp(op)), // packed/sparse-switch（路线图）
+            0x2b => {
+                // packed-switch（31t，3 units）：vAA，payload 在 pc + off
+                let a = (inst & 0xff) as usize;
+                let off = i32_at(insns, pc + 2)? as i32;
+                let v = self.reg(a)? as i32;
+                Step::Next(self.packed_switch(insns, pc, (pc as i32 + off * 2) as usize, v))
+            }
+            0x2c => {
+                // sparse-switch（31t，3 units）：vAA，payload 在 pc + off
+                let a = (inst & 0xff) as usize;
+                let off = i32_at(insns, pc + 2)? as i32;
+                let v = self.reg(a)? as i32;
+                Step::Next(self.sparse_switch(insns, pc, (pc as i32 + off * 2) as usize, v))
+            }
 
             // ---------- cmp（23x，2 units） ----------
             0x2d..=0x30 => return Err(InterpErr::UnsupportedOp(op)), // 浮点比较（浮点路线图）
@@ -354,7 +404,29 @@ impl<'a> Interp<'a> {
 
             // ---------- 数组（未实现） ----------
             0x3e | 0x3f => return Err(InterpErr::UnsupportedOp(op)),
-            0x40..=0x51 => return Err(InterpErr::ArrayOpsUnsupported),
+
+            // ---------- 数组读写（23x，2 units） ----------
+            // 0x44..=0x4a aget 系：A=目标、B=数组、C=下标
+            // 0x4b..=0x51 aput 系：A=值、B=数组、C=下标
+            0x44..=0x51 => {
+                let a = (inst & 0xff) as usize;
+                let b = (word(insns, pc + 2)? & 0xff) as usize;
+                let c = (word(insns, pc + 2)? >> 8) as usize;
+                let h = self.reg(b)?;
+                let idx = self.reg(c)? as usize;
+                let wide = matches!(op, 0x45 | 0x4c);
+                if op <= 0x4a {
+                    let v = self.array_get(h, idx, wide, op)?;
+                    match (wide, op) {
+                        (true, _) => self.set_wide(a, v as i64)?,
+                        _ => self.set_reg(a, v as u32)?,
+                    }
+                } else {
+                    let v = if wide { self.wide(a)? } else { self.reg(a)? as u64 };
+                    self.array_put(h, idx, op - 0x07, wide, v)?;
+                }
+                nxt!(2)
+            }
 
             // ---------- 实例字段 iget/iput（22c，2 units：A=word0 低 4、B=word0 高 4，idx=word1） ----------
             0x52..=0x5f => {
@@ -596,15 +668,135 @@ impl<'a> Interp<'a> {
         self.set_reg(r + 1, (v >> 32) as u32)
     }
 
+
+    // ---------------- 数组 ----------------
+    /// 数组元素宽度（槽数）：J/D 占 2 槽，其余 1 槽
+    fn elem_slots_of(desc: &str) -> u8 {
+        if desc.starts_with("[J") || desc.starts_with("[D") { 2 } else { 1 }
+    }
+
+    fn alloc_array(&mut self, desc: String, len: usize) -> R<u32> {
+        let slots = Self::elem_slots_of(&desc);
+        let cap = len.checked_mul(slots as usize).ok_or(InterpErr::BadCode)?;
+        self.objects.push(Obj {
+            class: desc,
+            fields: BTreeMap::new(),
+            arr: Some(vec![0u32; cap]),
+            elem_slots: slots,
+        });
+        Ok(self.objects.len() as u32)
+    }
+
+    fn arr_ref(&self, handle: u32) -> R<&Obj> {
+        if handle == 0 {
+            return Err(InterpErr::BadObject);
+        }
+        let o = self.objects.get(handle as usize - 1).ok_or(InterpErr::BadObject)?;
+        if o.arr.is_none() {
+            return Err(InterpErr::BadObject);
+        }
+        Ok(o)
+    }
+
+    fn array_len(&self, handle: u32) -> R<usize> {
+        let o = self.arr_ref(handle)?;
+        let n = o.arr.as_ref().unwrap().len();
+        Ok(n / o.elem_slots.max(1) as usize)
+    }
+
+    fn array_get(&self, handle: u32, idx: usize, wide: bool, op: u8) -> R<u64> {
+        let o = self.arr_ref(handle)?;
+        let arr = o.arr.as_ref().unwrap();
+        let slots = o.elem_slots.max(1) as usize;
+        let len = arr.len() / slots;
+        if idx >= len {
+            return Err(InterpErr::ArrayIndexOob(idx, len));
+        }
+        if wide {
+            let lo = arr[idx * slots] as u64;
+            let hi = arr[idx * slots + 1] as u64;
+            return Ok((hi << 32) | lo);
+        }
+        let raw = arr[idx * slots];
+        Ok(match op {
+            0x47 => (raw & 1) as u64,                          // aget-boolean
+            0x48 => (raw as u8 as i8) as i32 as u32 as u64,    // aget-byte（符号扩展）
+            0x49 => (raw & 0xffff) as u64,                     // aget-char
+            0x4a => (raw as u16 as i16) as i32 as u32 as u64,  // aget-short（符号扩展）
+            _ => raw as u64,                                   // aget / aget-object
+        })
+    }
+
+    fn array_put(&mut self, handle: u32, idx: usize, op: u8, wide: bool, v: u64) -> R<()> {
+        let o = self.objects.get_mut(handle as usize - 1).ok_or(InterpErr::BadObject)?;
+        let slots = o.elem_slots.max(1) as usize;
+        let arr = o.arr.as_mut().ok_or(InterpErr::BadObject)?;
+        let len = arr.len() / slots;
+        if idx >= len {
+            return Err(InterpErr::ArrayIndexOob(idx, len));
+        }
+        if wide {
+            arr[idx * slots] = v as u32;
+            arr[idx * slots + 1] = (v >> 32) as u32;
+            return Ok(());
+        }
+        let val = match op {
+            0x4e => v as u32 & 1,          // aput-boolean
+            0x4f => v as u32 & 0xff,       // aput-byte
+            0x50 => v as u32 & 0xffff,     // aput-char
+            0x51 => v as u32 & 0xffff,     // aput-short
+            _ => v as u32,                 // aput / aput-object
+        };
+        arr[idx * slots] = val;
+        Ok(())
+    }
+
+    // ---------------- switch ----------------
+    fn packed_switch(&self, insns: &[u8], pc: usize, payload: usize, v: i32) -> usize {
+        let ident = word(insns, payload).unwrap_or(0);
+        if ident != 0x0100 {
+            return pc + 6;
+        }
+        let size = word(insns, payload + 2).unwrap_or(0) as usize;
+        let first = i32_at(insns, payload + 4).unwrap_or(0);
+        if v < first {
+            return pc + 6;
+        }
+        let k = (v as i64 - first as i64) as usize;
+        if k >= size {
+            return pc + 6;
+        }
+        let off = i32_at(insns, payload + 8 + k * 4).unwrap_or(0);
+        (pc as i32 + off * 2) as usize
+    }
+
+    fn sparse_switch(&self, insns: &[u8], pc: usize, payload: usize, v: i32) -> usize {
+        let ident = word(insns, payload).unwrap_or(0);
+        if ident != 0x0200 {
+            return pc + 6;
+        }
+        let size = word(insns, payload + 2).unwrap_or(0) as usize;
+        let keys = payload + 4;
+        let targets = keys + size * 4;
+        for i in 0..size {
+            let k = i32_at(insns, keys + i * 4).unwrap_or(0);
+            if k == v {
+                let off = i32_at(insns, targets + i * 4).unwrap_or(0);
+                return (pc as i32 + off * 2) as usize;
+            }
+        }
+        pc + 6
+    }
+
     fn alloc_obj(&mut self, class: String) -> u32 {
-        self.objects.push(Obj { class, fields: BTreeMap::new() });
+        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1 });
         self.objects.len() as u32
     }
 
     fn alloc_string(&mut self, s: String) -> u32 {
         let mut f = BTreeMap::new();
         f.insert(0, str_hash(&s));
-        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f });
+        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1 });
         self.objects.len() as u32
     }
 

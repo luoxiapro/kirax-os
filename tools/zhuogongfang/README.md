@@ -46,8 +46,9 @@ DEX 统计  类 1965 / 方法 16439 / 指令 257909
 
 ## 真跑字节码（`zgf run`）
 
-`scripts/make-fixture.py` 现场造一个 876 字节的样本 APK（`AndroidManifest.xml` 是二进制 AXML，
-`classes.dex` 里 `Lcom/zgf/demo/Main;` 有两个静态方法），只用 Python 标准库，克隆下来就能复现：
+`scripts/make-fixture.py` 现场造一个 989 字节的样本 APK（`AndroidManifest.xml` 是二进制 AXML，
+`classes.dex` 里 `Lcom/zgf/demo/Main;` 有五个静态方法：常量、循环、数组、packed-switch、数组读写），
+只用 Python 标准库，克隆下来就能复现：
 
 ```
 $ ./target/debug/zgf run testdata/hello.apk --list
@@ -62,8 +63,16 @@ $ ./target/debug/zgf run testdata/hello.apk --class com.zgf.demo.Main --method s
 返回 5050（0x000013ba）
 ```
 
-这条 `sumTo` 里有常量、`if-gt` 条件分支、`add-int/2addr`、`add-int/lit8`、`goto` 回跳和 `return`，
-也就是解释器的算术、比较、分支、循环、寄存器读写都在真机上跑通了。
+`sumTo` 覆盖常量、`if-gt` 分支、`add-int/2addr`、`add-int/lit8`、`goto` 回跳、`return`；
+`sumArr` 额外用 `new-array` + `aput` + `aget` + `array-length` 语义（先填 `arr[i-1]=i` 再累加，
+`--args 100` 也是 5050）；`pick` 用 `packed-switch`（1→100、2→200、其余 -1）；`arrProbe` 只验数组读写往返。
+
+```
+$ ./target/debug/zgf run testdata/hello.apk --class com.zgf.demo.Main --method pick --proto "(I)I" --args 2
+  返回 200（0x000000c8）
+$ ./target/debug/zgf run testdata/hello.apk --class com.zgf.demo.Main --method sumArr --proto "(I)I" --args 100
+  返回 5050（0x000013ba）
+```
 
 同时在 `crates/kirax-dex` 里把这份 `classes.dex` 存成 `testdata/hello.dex`，
 `real_apk_dex_loop` 测试直接断言 `answer()=42 / sumTo(0)=0 / sumTo(10)=55 / sumTo(100)=5050`。
@@ -82,7 +91,7 @@ $ ./target/debug/zgf run testdata/hello.apk --class com.zgf.demo.Main --method s
 
 - 没有 Activity 生命周期、`Context`、`Looper`：`run` 只调静态方法，不跑界面
 - 没有 Java 核心类库（`java.lang.String` 之外基本没有）、没有 `Object` 多态分派
-- 数组、`tries` 异常表、浮点、`packed-switch`/`sparse-switch`、`const-class` 都报 `UnsupportedOp`
+- `filled-new-array` / `fill-array-data`、`tries` 异常表、浮点、`const-class`、`instance-of` 仍报错
 - `resources.arsc` 未解析，图标之外的显示名仍只有资源引用 `@0x7f...`
 
 ## .zgf 容器格式

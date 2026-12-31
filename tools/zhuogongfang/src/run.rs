@@ -88,7 +88,7 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
     let mut ip = Interp::new(&d);
     let out = ip
         .invoke_static(&cls, method, &proto, &raw_args)
-        .map_err(|e| format!("执行中断: {:?}", e))?;
+        .map_err(|e| format!("执行中断: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
 
     let exit = match ret.as_str() {
         "V" => "void（无返回值）".to_string(),

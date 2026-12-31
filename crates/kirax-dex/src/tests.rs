@@ -335,6 +335,18 @@ mod tests {
         assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "sumTo", "(I)I", &[10]).unwrap(), 55);
         let mut ip = Interp::new(&d);
         assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "sumTo", "(I)I", &[100]).unwrap(), 5050);
+        // 数组：new-array / aput / aget / array 下标
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "arrProbe", "(I)I", &[3]).unwrap(), 7);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "sumArr", "(I)I", &[100]).unwrap(), 5050);
+        // packed-switch：1→100、2→200、其余 -1
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "pick", "(I)I", &[1]).unwrap(), 100);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "pick", "(I)I", &[2]).unwrap(), 200);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "pick", "(I)I", &[9]).unwrap(), 0xffff_ffff_u64);
     }
 
     #[test]
