@@ -13,7 +13,7 @@
 //! 未实现（报明确错误）：filled-new-array、fill-array-data、异常表（tries）、浮点运算、
 //! 真实多态分派（virtual 按 method_idx 静态解析）、const-class、instance-of。
 
-use crate::dex::{code_insns, type_short, DexFile, Method};
+use crate::dex::{code_insns, code_tries, type_short, DexFile, Method};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -32,6 +32,8 @@ pub enum InterpErr {
     ArrayOpsUnsupported,
     /// 数组下标越界：(idx, len)
     ArrayIndexOob(usize, usize),
+    /// 显式 throw，携带异常对象句柄
+    JavaThrow(u32),
 }
 
 pub type R<T> = core::result::Result<T, InterpErr>;
@@ -73,6 +75,8 @@ pub struct Interp<'a> {
     pub last_pc: usize,
     /// 最近一次执行的 opcode
     pub last_op: u8,
+    /// 被处理器接住的异常对象（供 move-exception 取用）
+    pending_ex: Option<u32>,
 }
 
 impl<'a> Interp<'a> {
@@ -85,6 +89,7 @@ impl<'a> Interp<'a> {
             max_frames: MAX_FRAMES,
             last_pc: 0,
             last_op: 0,
+            pending_ex: None,
         }
     }
 
@@ -149,16 +154,26 @@ impl<'a> Interp<'a> {
             let m = self.dex.method(top.mid).ok_or(InterpErr::NoSuchMethod)?.clone();
             let (insns, _r, _i, _o) =
                 code_insns(self.dex.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
+            let mid = top.mid;
             let pc = top.pc;
             self.last_pc = pc;
             self.last_op = (word(insns, pc)? & 0xff) as u8;
-            match self.step(&m, insns, pc)? {
-                Step::Next(n) => {
+            match self.step(&m, insns, pc) {
+                Ok(Step::Next(n)) => {
                     self.frames.last_mut().unwrap().pc = n;
                 }
-                Step::Ret(v) => {
+                Ok(Step::Ret(v)) => {
                     self.frames.pop();
                     return Ok(v);
+                }
+                Err(e) => {
+                    // 先在当前帧的 try/catch 表里找接得住的处理器
+                    if let Some((hpc, obj)) = self.find_handler(mid, self.last_pc, &e)? {
+                        self.pending_ex = Some(obj);
+                        self.frames.last_mut().unwrap().pc = hpc;
+                        continue;
+                    }
+                    return Err(e);
                 }
             }
         }
@@ -290,6 +305,13 @@ impl<'a> Interp<'a> {
                 nxt!(if op == 0x1a { 2 } else { 3 })
             }
             0x1c => return Err(InterpErr::UnsupportedOp(op)), // const-class（类对象模型路线图）
+            0x0d => {
+                // move-exception vAA
+                let a = (inst & 0xff) as usize;
+                let h = self.pending_ex.take().ok_or(InterpErr::BadCode)?;
+                self.set_reg(a, h)?;
+                nxt!(1)
+            }
             0x1d | 0x1e => nxt!(1), // monitor-enter / monitor-exit（无并发语义，no-op）
             0x1f => nxt!(2), // check-cast（省略类型校验，语义兼容）
             0x20 => return Err(InterpErr::UnsupportedOp(op)), // instance-of
@@ -324,7 +346,12 @@ impl<'a> Interp<'a> {
             }
             0x24 | 0x25 => return Err(InterpErr::ArrayOpsUnsupported), // filled-new-array（需要随后的 move-result 变长结果）
             0x26 => return Err(InterpErr::ArrayOpsUnsupported), // fill-array-data
-            0x27 => return Err(InterpErr::Throw),
+            0x27 => {
+                // throw vAA
+                let a = (inst & 0xff) as usize;
+                let h = self.reg(a)?;
+                return Err(InterpErr::JavaThrow(h));
+            }
 
             // ---------- goto ----------
             0x28 => {
@@ -668,6 +695,63 @@ impl<'a> Interp<'a> {
         self.set_reg(r + 1, (v >> 32) as u32)
     }
 
+
+    // ---------------- 异常处理 ----------------
+    /// 异常对应的类描述符（用于与 catch 类型比对）
+    fn exc_class(&self, e: &InterpErr) -> &'static str {
+        match e {
+            InterpErr::ArrayIndexOob(_, _) => "Ljava/lang/ArrayIndexOutOfBoundsException;",
+            InterpErr::JavaThrow(_) => "Ljava/lang/Throwable;",
+            _ => "Ljava/lang/RuntimeException;",
+        }
+    }
+
+    /// 在 frame 的方法里找覆盖 pc 的 catch 处理器；命中返回 (处理器 pc 字节, 异常对象句柄)
+    fn find_handler(&mut self, mid: u32, pc: usize, e: &InterpErr) -> R<Option<(usize, u32)>> {
+        let m = self.dex.method(mid).ok_or(InterpErr::NoSuchMethod)?.clone();
+        if m.code_off < 0 {
+            return Ok(None);
+        }
+        let tries = code_tries(self.dex.data, m.code_off as u32);
+        if tries.is_empty() {
+            return Ok(None);
+        }
+        // 异常对象：显式 throw 直接用句柄，其它错误现造一个
+        let obj = match e {
+            InterpErr::JavaThrow(h) => *h,
+            other => {
+                let cls = alloc::string::String::from(self.exc_class(other));
+                self.alloc_obj(cls)
+            }
+        };
+        let obj_short = {
+            let o = self.objects.get(obj as usize - 1).ok_or(InterpErr::BadObject)?;
+            let mut s = alloc::string::String::new();
+            s.push_str(type_short(&o.class));
+            s
+        };
+        let unit = (pc / 2) as u32;
+        for t in &tries {
+            if unit < t.start_pc || unit >= t.start_pc + t.count as u32 {
+                continue;
+            }
+            for (ty, addr) in &t.handlers {
+                let ok = match ty {
+                    None => true,
+                    Some(idx) => self
+                        .dex
+                        .types
+                        .get(*idx as usize)
+                        .map(|d| type_short(d) == obj_short)
+                        .unwrap_or(false),
+                };
+                if ok {
+                    return Ok(Some((*addr as usize * 2, obj)));
+                }
+            }
+        }
+        Ok(None)
+    }
 
     // ---------------- 数组 ----------------
     /// 数组元素宽度（槽数）：J/D 占 2 槽，其余 1 槽

@@ -343,6 +343,70 @@ pub fn code_insns<'a>(data: &'a [u8], code_off: u32) -> Option<(&'a [u8], u16, u
     Some((insns, registers, ins, outs))
 }
 
+/// try/catch 表里的一条：覆盖 [start_pc, start_pc+count) 这些 code unit
+#[derive(Debug, Clone)]
+pub struct TryItem {
+    pub start_pc: u32,
+    pub count: u16,
+    /// (捕获类型 idx，None = catch-all, 处理器起始 unit)
+    pub handlers: Vec<(Option<u32>, u32)>,
+}
+
+/// 解析 code_item 的 tries 段；tries_size == 0 时返回空表
+pub fn code_tries<'a>(data: &'a [u8], code_off: u32) -> Vec<TryItem> {
+    let mut out = Vec::new();
+    if code_off == 0 {
+        return out;
+    }
+    let mut r = Reader::at(data, code_off as usize);
+    let (_regs, _ins, _outs, tries_size) = match (r.u16(), r.u16(), r.u16(), r.u16()) {
+        (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
+        _ => return out,
+    };
+    if tries_size == 0 {
+        return out;
+    }
+    if r.u32().is_err() {
+        return out; // debug_info_off
+    }
+    let insns_size = match r.u32() {
+        Ok(v) => v,
+        Err(_) => return out,
+    };
+    // insns 之后按 4 字节对齐（tries_size > 0 时才有 tries 段）
+    let insns_end = r.p + insns_size as usize * 2;
+    let tries_off = (insns_end + 3) & !3;
+    let list_off = tries_off + tries_size as usize * 8;
+    for i in 0..tries_size as usize {
+        let p = tries_off + i * 8;
+        if p + 8 > data.len() {
+            return out;
+        }
+        let start_pc = u32::from_le_bytes([data[p], data[p + 1], data[p + 2], data[p + 3]]);
+        let count = u16::from_le_bytes([data[p + 4], data[p + 5]]);
+        let hoff = u16::from_le_bytes([data[p + 6], data[p + 7]]) as usize;
+        let mut hr = Reader::at(data, list_off + hoff);
+        let mut handlers = Vec::new();
+        let n = match hr.uleb() {
+            Ok(v) => v,
+            Err(_) => return out,
+        };
+        for _ in 0..n {
+            let tidx = match hr.sleb() {
+                Ok(v) => v,
+                Err(_) => return out,
+            };
+            let addr = match hr.uleb() {
+                Ok(v) => v,
+                Err(_) => return out,
+            };
+            handlers.push((if tidx == 0 { None } else { Some(tidx as u32) }, addr));
+        }
+        out.push(TryItem { start_pc, count, handlers });
+    }
+    out
+}
+
 /// 类描述符 → 显示短名（"Lcom/foo/Bar;" → "Bar"；"I" → "I"）
 pub fn type_short(desc: &str) -> &str {
     if let Some(rest) = desc.strip_prefix('L') {

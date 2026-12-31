@@ -330,6 +330,7 @@ fn supported_ops() -> Vec<u8> {
     v.extend(0x00..=0x00);
     v.extend(0x01..=0x09);
     v.extend(0x0a..=0x0c);
+    v.extend(0x0d..=0x0d); // move-exception（解释器已支持 catches）
     v.extend(0x0e..=0x11);
     v.extend(0x12..=0x19);
     v.extend(0x1a..=0x1b);

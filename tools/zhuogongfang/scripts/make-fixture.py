@@ -72,6 +72,7 @@ def build_dex():
         "sumArr",  # 10
         "pick",  # 11
         "arrProbe",  # 12
+        "catchProbe",  # 13
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -92,6 +93,7 @@ def build_dex():
         (0, 1, s_index["sumArr"]),
         (0, 1, s_index["pick"]),
         (0, 1, s_index["arrProbe"]),
+        (0, 1, s_index["catchProbe"]),
     ]
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
@@ -173,6 +175,29 @@ def build_dex():
         struct.pack("<H", i) for i in probe
     )
 
+    # catchProbe：try { int[] a = new int[1]; a[idx] = 1; return 0 } catch (任意) { return 99 }
+    # registers=3, ins=1 → 参数 v2；tries_size=1，cover u3（aput），catch-all → u7
+    catch_units = [
+        0x1112,          # u0 const/4  v1, 1
+        0x0123,          # u1 new-array v0, v1, [I
+        len(types) - 1,  # u2 type_idx
+        0x014B,          # u3 aput     v1, v0, v2
+        0x0200,          # u4
+        0x2012,          # u5 const/4  v2, 0
+        0x020F,          # u6 return   v2
+        0x0213, 0x0063,  # u7-8 const/16 v2, 99（AA=2）
+        0x020F,          # u9 return   v2
+    ]
+    # code_item：头 16B + 指令 20B = 36（4 字节对齐）→ try_item 8B → handler list
+    try_item = struct.pack("<IHH", 3, 1, 0)          # start=3, count=1, handler_off=0
+    handler = uleb(1) + bytes([0x00]) + uleb(7)      # size=1, catch-all(type 0), addr=7
+    code_catch = (
+        struct.pack("<HHHHII", 3, 1, 0, 1, 0, len(catch_units))
+        + b"".join(struct.pack("<H", i) for i in catch_units)
+        + try_item
+        + handler
+    )
+
     code_pick = struct.pack("<HHHHII", 4, 1, 0, 0, 0, len(pick)) + b"".join(
         struct.pack("<H", i) for i in pick
     )
@@ -227,7 +252,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)

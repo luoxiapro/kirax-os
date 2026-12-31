@@ -347,6 +347,11 @@ mod tests {
         assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "pick", "(I)I", &[2]).unwrap(), 200);
         let mut ip = Interp::new(&d);
         assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "pick", "(I)I", &[9]).unwrap(), 0xffff_ffff_u64);
+        // try/catch：数组越界被 catch-all 接住
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "catchProbe", "(I)I", &[0]).unwrap(), 0);
+        let mut ip = Interp::new(&d);
+        assert_eq!(ip.invoke_static("Lcom/zgf/demo/Main;", "catchProbe", "(I)I", &[5]).unwrap(), 99);
     }
 
     #[test]
