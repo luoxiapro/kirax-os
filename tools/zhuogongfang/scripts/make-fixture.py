@@ -90,6 +90,8 @@ def build_dex():
         "(I)Ljava/lang/StringBuilder;",  # 28
         "KiraX ",  # 29
         "()V",  # 30
+        "filledProbe",  # 31
+        "fillProbe",  # 32
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -124,6 +126,8 @@ def build_dex():
         (0, 1, s_index["arrProbe"]),
         (0, 1, s_index["catchProbe"]),
         (0, 2, s_index["onCreate"]),
+        (0, 0, s_index["filledProbe"]),   # ()I
+        (0, 0, s_index["fillProbe"]),     # ()I
     ]
     # 外部类的方法只进 method_ids（供 invoke 解析），不进 Main 的 class_data
     foreign = [
@@ -162,7 +166,7 @@ def build_dex():
         0x1112,        # u0  const/4  v1, 1
         0x2012,        # u1  const/4  v2, 0
         0x0423,        # u2  new-array v0, v4, [I（22c：A=0 高、B=4 低）
-        len(types) - 1,  # u3 type_idx = 4 ([I)
+        4,               # u3 type_idx = 4 ([I)
         0x1436,        # u4  if-gt    v1, v4, +12 → 循环出口 u16（A=1, B=4）
         0x000C,        # u5
         0x03D8,        # u6  add-int/lit8 v3, v1, #-1（DEX 没有 sub-int/lit8，用加 -1）
@@ -203,7 +207,7 @@ def build_dex():
     probe = [
         0x1712,          # u0 const/4  v1, 7（A=1 高、lit4=7 低）
         0x0223,          # u1 new-array v0, v2, [I（A=0, B=2）
-        len(types) - 1,  # u2 type_idx
+        4,               # u2 type_idx ([I)
         0x014B,          # u3 aput     v1, v0, v0（23x：AA=1 值、BB=0 数组、CC=0 下标）
         0x0000,          # u4
         0x0144,          # u5 aget     v1, v0, v0
@@ -219,7 +223,7 @@ def build_dex():
     catch_units = [
         0x1112,          # u0 const/4  v1, 1
         0x0123,          # u1 new-array v0, v1, [I
-        len(types) - 1,  # u2 type_idx
+        4,               # u2 type_idx ([I)
         0x014B,          # u3 aput     v1, v0, v2
         0x0200,          # u4
         0x2012,          # u5 const/4  v2, 0
@@ -241,7 +245,8 @@ def build_dex():
     #   StringBuilder sb = new StringBuilder(); sb.append("KiraX "); sb.append(String.valueOf(2027));
     #   int n = sb.toString().length();
     # method_ids：Main 的 7 个占 0..6，外部方法从 7 起
-    M_INIT, M_APPEND_I, M_APPEND_S, M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = 7, 8, 9, 10, 11, 12
+    # Main 的方法占 0..8（9 个），外部方法从 9 起
+    M_INIT, M_APPEND_I, M_APPEND_S, M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = 9, 10, 11, 12, 13, 14
     oncreate = [
         0x0022, SB,                       # u0-1 new-instance v0, StringBuilder
         0x1070, M_INIT, 0x0000,           # u2-4 invoke-direct {v0}, <init>()V
@@ -262,6 +267,49 @@ def build_dex():
     # ins=2：this + savedInstanceState（receivers 也算入参）
     code_oncreate = struct.pack("<HHHHII", 4, 2, 0, 0, 0, len(oncreate)) + b"".join(
         struct.pack("<H", i) for i in oncreate
+    )
+
+    # filledProbe：filled-new-array {1,2,3} 后逐个 aget 求和 → 6
+    filled = [
+        0x0112, 0x1212, 0x2312,        # u0-2 const/4 v0/v1/v2 = 1,2,3
+        0x3024, 4, 0x0210,  # u3-5 filled-new-array {v0,v1,v2}, [I（count=3，slots C=0,D=1,E=2）
+        0x000C,                        # u6 move-result-object v0
+        0x2012,                        # u7 const/4 v2, 0
+        0x0144, 0x0200,                # u8-9  aget v1, v0, v2
+        0x2112,                        # u10 const/4 v2, 1
+        0x0344, 0x0200,                # u11-12 aget v3, v0, v2
+        0x13B0,                        # u13 add-int/2addr v1, v3
+        0x2212,                        # u14 const/4 v2, 2
+        0x0344, 0x0200,                # u15-16 aget v3, v0, v2
+        0x13B0,                        # u17 add-int/2addr v1, v3
+        0x010F,                        # u18 return v1
+    ]
+    code_filled = struct.pack("<HHHHII", 4, 0, 0, 0, 0, len(filled)) + b"".join(
+        struct.pack("<H", i) for i in filled
+    )
+
+    # fillProbe：new int[4] + fill-array-data{7,8,9,10} → 循环求和 34
+    fill_units = [
+        0x0412,                        # u0 const/4 v0, 4（数组长度；A 在高半字节）
+        0x1023, 4,                    # u1-2 new-array v1, v0, [I
+        0x0126, 0x0010,                # u3-4 fill-array-data v1, +13 units → payload u16
+        0x0012,                        # u5 const/4 v0, 0（累加器）
+        0x2012,                        # u6 const/4 v2, 0（下标）
+        0x0344, 0x0200,                # u7-8  aget v3, v1, v2
+        0x03B0,                        # u9  add-int/2addr v0, v3
+        0x02D8, 0x0201,                # u10-11 add-int/lit8 v2, v2, 1
+        0x3412,                        # u12 const/4 v3, 4
+        0x3234, 0xFFFA,                # u13-14 if-lt v2, v3, -6 units → u7
+        0x000F,                        # u15 return v0
+        # u16 payload：ident / width / size / data
+        0x0300, 0x0004, 0x0004, 0x0000,
+        7 & 0xFFFF, (7 >> 16) & 0xFFFF,
+        8 & 0xFFFF, (8 >> 16) & 0xFFFF,
+        9 & 0xFFFF, (9 >> 16) & 0xFFFF,
+        10 & 0xFFFF, (10 >> 16) & 0xFFFF,
+    ]
+    code_fill = struct.pack("<HHHHII", 4, 0, 0, 0, 0, len(fill_units)) + b"".join(
+        struct.pack("<H", i) for i in fill_units
     )
 
     code_pick = struct.pack("<HHHHII", 4, 1, 0, 0, 0, len(pick)) + b"".join(
@@ -318,7 +366,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)

@@ -84,6 +84,19 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
     }
     let ret = target.ret.clone();
 
+    if std::env::var("ZGF_DEBUG").is_ok() {
+        if let Some((insns, regs, ins, outs)) =
+            kirax_dex::dex::code_insns(d.data, target.code_off as u32)
+        {
+            println!("DBG code regs={} ins={} outs={} len={}", regs, ins, outs, insns.len());
+            let mut k = 0;
+            while k + 2 <= insns.len() {
+                let w = u16::from_le_bytes([insns[k], insns[k + 1]]);
+                println!("  u{:02x} op=0x{:02x} w=0x{:04x}", k / 2, (w & 0xff) as u8, w);
+                k += 2;
+            }
+        }
+    }
     let raw_args: Vec<u32> = args.iter().map(|v| *v as u32).collect();
     let mut ip = Interp::new(&d);
     let out = ip
@@ -97,6 +110,11 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
         "Z" => format!("{}", out != 0),
         _ => format!("0x{:016x}", out),
     };
+    if std::env::var("ZGF_LOG").is_ok() {
+        for l in &ip.native_log {
+            eprintln!("[log] {}", l);
+        }
+    }
     Ok(RunOutcome {
         class: cls,
         method: method.to_string(),

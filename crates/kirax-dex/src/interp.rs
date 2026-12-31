@@ -332,7 +332,16 @@ impl<'a> Interp<'a> {
                 self.set_reg(a, h)?;
                 nxt!(if op == 0x1a { 2 } else { 3 })
             }
-            0x1c => return Err(InterpErr::UnsupportedOp(op)), // const-class（类对象模型路线图）
+            0x1c => {
+                // const-class（21c，2 units）：vAA = type@BBBB 的类对象
+                let a = (inst & 0xff) as usize;
+                let t = word(insns, pc + 2)? as usize;
+                let desc = self.dex.types.get(t).cloned().unwrap_or_default();
+                let h = self.alloc_obj(String::from("Ljava/lang/Class;"));
+                self.set_text(h, desc)?;
+                self.set_reg(a, h)?;
+                nxt!(2)
+            }
             0x0d => {
                 // move-exception vAA
                 let a = (inst & 0xff) as usize;
@@ -342,7 +351,17 @@ impl<'a> Interp<'a> {
             }
             0x1d | 0x1e => nxt!(1), // monitor-enter / monitor-exit（无并发语义，no-op）
             0x1f => nxt!(2), // check-cast（省略类型校验，语义兼容）
-            0x20 => return Err(InterpErr::UnsupportedOp(op)), // instance-of
+            0x20 => {
+                // instance-of（22c，2 units）：vA = (vB instanceof type@CCCC)
+                let a = (inst >> 4) as usize;
+                let b = (inst & 0x0f) as usize;
+                let t = word(insns, pc + 2)? as usize;
+                let target = self.dex.types.get(t).cloned().unwrap_or_default();
+                let h = self.reg(b)?;
+                let yes = self.instance_of(h, &target);
+                self.set_reg(a, if yes { 1 } else { 0 })?;
+                nxt!(2)
+            }
             0x21 => {
                 // array-length（12x）：A=高（目标）、B=低（数组）
                 let a = (inst >> 4) as usize;
@@ -372,8 +391,52 @@ impl<'a> Interp<'a> {
                 self.set_reg(a, h)?;
                 nxt!(2)
             }
-            0x24 | 0x25 => return Err(InterpErr::ArrayOpsUnsupported), // filled-new-array（需要随后的 move-result 变长结果）
-            0x26 => return Err(InterpErr::ArrayOpsUnsupported), // fill-array-data
+            0x24 | 0x25 => {
+                // filled-new-array（35c，3 units）：结果走 pending_ret，由 move-result-object 取
+                let n = if op == 0x24 { (inst >> 4) as usize } else { inst as usize };
+                let t = word(insns, pc + 2)? as usize;
+                let desc = self.dex.types.get(t).cloned().unwrap_or_default();
+                let slots = if op == 0x24 {
+                    (word(insns, pc + 4)? as u32) | (((inst as u32) & 0x0f) << 16)
+                } else {
+                    0
+                };
+                let first_reg = if op == 0x24 {
+                    0usize
+                } else {
+                    word(insns, pc + 4)? as usize
+                };
+                let h = self.alloc_array(desc.clone(), n)?;
+                for i in 0..n {
+                    let r = if op == 0x24 {
+                        ((slots >> (i * 4)) & 0x0f) as usize
+                    } else {
+                        first_reg + i
+                    };
+                    let v = self.reg(r)?;
+                    self.array_put(h, i, 0x4b, false, v as u64)?;
+                }
+                {
+                    self.native_log.push(alloc::format!(
+                        "DBG fill n={} slots=0x{:04x} desc={} arr={:?}",
+                        n,
+                        slots,
+                        desc,
+                        self.objects.get(h as usize - 1).map(|o| (o.arr.clone(), o.elem_slots))
+                    ));
+                }
+                self.top_mut().pending_ret = Some(h as u64);
+                nxt!(3)
+            }
+            0x26 => {
+                // fill-array-data（31t，3 units）：用 payload 覆盖数组内容
+                let a = (inst & 0xff) as usize;
+                let off = i32_at(insns, pc + 2)? as i32;
+                let payload = (pc as i32 + off * 2) as usize;
+                let h = self.reg(a)?;
+                self.fill_array_data(h, insns, payload)?;
+                nxt!(3)
+            }
             0x27 => {
                 // throw vAA
                 let a = (inst & 0xff) as usize;
@@ -739,6 +802,47 @@ impl<'a> Interp<'a> {
         self.set_reg(r + 1, (v >> 32) as u32)
     }
 
+
+    // ---------------- 类型判断 / 批量填数组 ----------------
+    /// 简化版 instanceof：null 永远 false；目标为 Object 时任意对象都是 true；
+    /// 否则比对类短名（数组看元素类型短名）
+    fn instance_of(&self, h: u32, target: &str) -> bool {
+        if h == 0 {
+            return false;
+        }
+        let Some(o) = self.objects.get(h as usize - 1) else { return false };
+        if target == "Ljava/lang/Object;" {
+            return true;
+        }
+        let t = type_short(target);
+        let c = type_short(&o.class);
+        c == t
+    }
+
+    fn fill_array_data(&mut self, h: u32, insns: &[u8], payload: usize) -> R<()> {
+        let ident = word(insns, payload).unwrap_or(0);
+        if ident != 0x0300 {
+            return Err(InterpErr::BadCode);
+        }
+        let width = word(insns, payload + 2).unwrap_or(0) as usize;
+        let size = (u32_at(insns, payload + 4).unwrap_or(0)) as usize;
+        let base = payload + 8;
+        let slots = if width == 8 { 2 } else { 1 };
+        for i in 0..size {
+            let p = base + i * width;
+            if p + width > insns.len() {
+                return Err(InterpErr::BadCode);
+            }
+            let v = match width {
+                1 => insns[p] as i8 as i32 as u32,
+                2 => u16::from_le_bytes([insns[p], insns[p + 1]]) as i16 as i32 as u32,
+                4 => u32::from_le_bytes([insns[p], insns[p + 1], insns[p + 2], insns[p + 3]]),
+                _ => return Err(InterpErr::BadCode),
+            };
+            self.array_put(h, i, 0x4b, slots == 2, v as u64)?;
+        }
+        Ok(())
+    }
 
     // ---------------- 异常处理 ----------------
     /// 异常对应的类描述符（用于与 catch 类型比对）
