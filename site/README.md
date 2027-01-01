@@ -13,8 +13,8 @@
 
 1. 用 FTP 或主机面板把前三个文件（`README.md` 可选择性上传）传到站点根目录，一般就是 `public_html/` 或 `wwwroot/`。
 2. 给目录和 `data.json` 写权限：文件 `644`，目录 `755`。后台保存时会用到写权限。
-3. 打开 `https://kirax.space/admin.php`，首次访问会要求设置后台口令（至少 8 位）。口令以哈希写入服务器上的 `kirax_admin_hash.php`，这个文件由服务器生成，不在发布包里，也不会被前台读取。
-4. 设置完成后进入后台，改内容，点“保存并发布”，前台刷新即生效。
+3. 打开 `https://kirax.space/admin.php`，用默认口令 `zhang0605` 登录。要改口令：在服务器根目录放一个 `kirax_admin_hash.php`，内容为 `<?php return '<新哈希>';`（哈希用 PHP 的 `password_hash('新口令', PASSWORD_DEFAULT)` 生成），它会覆盖代码里的默认值。
+4. 登录后改内容，点“保存并发布”，前台刷新即生效。代码里写的是 `zhang0605` 的 bcrypt 哈希，明文不入库、不进页面。
 
 如果主机不支持 PHP，前台 `index.html` 仍然正常工作，只是后台无法使用；此时改 `data.json` 后重新上传即可。
 
@@ -50,7 +50,7 @@
     Header set Cache-Control "no-store, must-revalidate"
   </Files>
   ```
-- 删除 `kirax_admin_hash.php` 可以重置后台口令，下次访问会重新要求设置。
+- 口令哈希写在 `admin.php` 的 `DEFAULT_HASH` 常量里；在服务器放 `kirax_admin_hash.php`（`<?php return '<hash>';`）可覆盖它，删掉该文件又回到默认口令。
 
 ## 五、许可与内容边界
 
