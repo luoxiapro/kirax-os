@@ -550,6 +550,8 @@
     { t: "$ zgf click hello.apk --id 0x7f020003", c: "p" },
     { t: "  click -> Main$1.onClick(View) listener#18", c: "o" },
     { t: "  setText -> 监听器回调成功", c: "ok" },
+    { t: "$ zgf run hello.apk -m vcallProbe", c: "p" },
+    { t: "  2  (声明 Base.greet，执行 Child.greet)", c: "ok" },
     { t: "$ zgf inspect Studio.apk", c: "p" },
     { t: "  257909 条指令 / 0 条未实现", c: "ok" }
   ];
