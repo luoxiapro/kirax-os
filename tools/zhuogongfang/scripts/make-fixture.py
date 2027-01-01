@@ -121,6 +121,12 @@ def build_dex():
         "getMainLooper",  # 59
         "()Landroid/os/Looper;",  # 60
         "layout_inflater",  # 61
+        "Lcom/zgf/demo/Main$1;",  # 62 匿名内部类
+        "Landroid/view/View$OnClickListener;",  # 63 接口
+        "onClick",  # 64
+        "setOnClickListener",  # 65
+        "(Landroid/view/View$OnClickListener;)V",  # 66
+        "监听器回调成功",  # 67
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -140,11 +146,15 @@ def build_dex():
         s_index["Ljava/lang/CharSequence;"],
         s_index["Landroid/app/Activity;"],
         s_index["Landroid/os/Looper;"],
+        s_index["Lcom/zgf/demo/Main$1;"],
+        s_index["Landroid/view/View$OnClickListener;"],
     ]
     # proto: (shorty_idx, return_type_idx, params)
     BUNDLE, SB, STR, INT = 5, 6, 7, 8
     TV, LL, CTX, VIEW, CHSEQ, ACT = 9, 10, 11, 12, 13, 14
     LOOPER = 15
+    MAIN1 = 16
+    OL = 17
     OBJ = 1
     protos = [
         (s_index["()I"], 2, []),                          # 0 ()I
@@ -164,6 +174,7 @@ def build_dex():
         (s_index["(Landroid/view/View;)V"], 3, [VIEW]),               # 14 (View)V
         (s_index["(Ljava/lang/String;)Ljava/lang/Object;"], OBJ, [STR]),  # 15 getSystemService
         (s_index["()Landroid/os/Looper;"], LOOPER, []),                # 16 getMainLooper
+        (s_index["(Landroid/view/View$OnClickListener;)V"], 3, [OL]),  # 17 setOnClickListener
     ]
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
@@ -203,6 +214,8 @@ def build_dex():
         (VIEW, 13, s_index["findViewById"]),   # Activity.findViewById(int)View
         (CTX, 15, s_index["getSystemService"]),  # Context.getSystemService(String)
         (LOOPER, 16, s_index["getMainLooper"]),  # Looper.getMainLooper()
+        (OBJ, 8, s_index["<init>"]),             # Object.<init>()V（内部类构造器里要调）
+        (VIEW, 17, s_index["setOnClickListener"]),  # View.setOnClickListener(OnClickListener)
     ]
     M_TV_INIT, M_SETTEXT, M_SETCV = FB + 6, FB + 7, FB + 8
     M_LL_INIT, M_ADDVIEW = FB + 9, FB + 10
@@ -210,6 +223,15 @@ def build_dex():
     M_FINDVIEW = FB + 12
     M_GETSVC = FB + 13
     M_LOOPER = FB + 14
+    M_OBJ_INIT = FB + 15
+    M_SETLISTENER = FB + 16
+    # 内部类方法 id：排在外来方法之后
+    MI_INIT = FB + 17
+    MI_ONCLICK = FB + 18
+    inner_methods = [
+        (MAIN1, 8, s_index["<init>"]),        # Main$1.<init>()V
+        (MAIN1, 14, s_index["onClick"]),      # Main$1.onClick(View)V
+    ]
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -353,6 +375,12 @@ def build_dex():
         0x000C,                           # move-result-object v0
         0x0071, M_LOOPER, 0x0000,         # invoke-static {}, Looper.getMainLooper()
         0x000C,                           # move-result-object v0
+        0x0014, 0x0003, 0x7F02,           # const v0, 0x7f020003（按钮 id）
+        0x206E, M_FINDVIEW, 0x0006,       # invoke-virtual {v6, v0}, findViewById
+        0x010C,                           # move-result-object v1（按钮）
+        0x0222, MAIN1,                    # new-instance v2, Main$1（A 在整字节，别写成 0x0122=v1）
+        0x1070, MI_INIT, 0x0002,          # invoke-direct {v2}, <init>()V
+        0x206E, M_SETLISTENER, 0x0021,    # invoke-virtual {v1, v2}, setOnClickListener
         0x000E,                           # return-void
     ]
     # ins=2：this + savedInstanceState（receivers 也算入参）；registers=6 让 this 落在 v4
@@ -465,6 +493,24 @@ def build_dex():
         struct.pack("<H", i) for i in btn_units
     )
 
+    # 内部类 Main$1：构造器与 onClick
+    init_units = [0x1070, M_OBJ_INIT, 0x0000, 0x000E]  # invoke-direct {v0}, Object.<init>V; return-void
+    code_init = struct.pack("<HHHHII", 1, 1, 0, 0, 0, len(init_units)) + b"".join(
+        struct.pack("<H", i) for i in init_units
+    )
+    # onClick(View)V：registers=5, ins=2 → this=v3, view=v4
+    oc_units = [
+        0x0014, 0x0002, 0x7F02,           # const v0, 0x7f020002（标题 id）
+        0x206E, M_FINDVIEW, 0x0003,       # invoke-virtual {v3(this), v0}, findViewById
+        0x010C,                           # move-result-object v1
+        0x021A, s_index["监听器回调成功"],  # const-string v2, "..."
+        0x206E, M_SETTEXT, 0x0021,        # invoke-virtual {v1, v2}, setText
+        0x000E,                           # return-void
+    ]
+    code_onclick = struct.pack("<HHHHII", 5, 2, 0, 0, 0, len(oc_units)) + b"".join(
+        struct.pack("<H", i) for i in oc_units
+    )
+
     w = Writer()
     w.raw(b"\x00" * 0x70)  # header 占位，最后回填
 
@@ -494,7 +540,7 @@ def build_dex():
 
     # method_ids
     method_off = w.here()
-    for cls, proto, name in (methods + foreign):
+    for cls, proto, name in (methods + foreign + inner_methods):
         w.u16(cls)
         w.u16(proto)
         w.u32(name)
@@ -515,14 +561,15 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt, code_btn):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt, code_btn,
+             code_init, code_onclick):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)
 
-    # class_data
+    # class_data（Main）
     w.pad4()
-    class_data_off = w.here()
+    class_data_main = w.here()
     w.raw(uleb(0))  # static fields
     w.raw(uleb(0))  # instance fields
     w.raw(uleb(len(methods)))  # direct methods
@@ -536,49 +583,74 @@ def build_dex():
         w.raw(uleb(code_offs[i]))
     w.pad4()
 
-    # class_defs
+    # class_data（Main$1）：direct = <init>，virtual = onClick
+    w.pad4()
+    class_data_inner = w.here()
+    w.raw(uleb(0))  # static fields
+    w.raw(uleb(0))  # instance fields
+    w.raw(uleb(1))  # direct methods：构造器
+    w.raw(uleb(1))  # virtual methods：onClick
+    w.raw(uleb(MI_INIT))
+    w.raw(uleb(0x10001))  # public constructor
+    w.raw(uleb(code_offs[len(methods)]))
+    w.raw(uleb(MI_ONCLICK))  # virtual 列表从 0 起算，不是相对 direct 末尾
+    w.raw(uleb(0x0001))  # public
+    w.raw(uleb(code_offs[len(methods) + 1]))
+    w.pad4()
+
+    # 接口表：Main$1 implements View$OnClickListener
+    w.pad4()
+    iface_off = w.here()
+    w.u32(1)
+    w.u16(OL)
+    w.pad4()
+
+    # class_defs：Main 与 Main$1
     class_def_off = w.here()
+    # Main
     w.u32(0)  # class_idx
     w.u32(0x0001)  # public
     w.u32(1)  # superclass Object
     w.u32(0)  # interfaces
     w.u32(s_index["Main.java"])  # source_file
     w.u32(0)  # annotations
-    w.u32(class_data_off)
+    w.u32(class_data_main)
     w.u32(0)  # static_values
+    # Main$1
+    w.u32(MAIN1)
+    w.u32(0x0001)
+    w.u32(1)  # superclass Object
+    w.u32(iface_off)
+    w.u32(s_index["Main.java"])
+    w.u32(0)
+    w.u32(class_data_inner)
+    w.u32(0)
 
-    map_off = w.here()
-    w.u32(0)  # map list 留空（解析器不依赖）
-
+    # 文件头与表项偏移回填
     blob = bytearray(w.b)
     file_size = len(blob)
-
-    # 回填 string_ids offset
-    for i, off in enumerate(str_offsets):
-        struct.pack_into("<I", blob, str_off_pos + i * 4, off)
-    # 回填 proto parameters_off
-    for i, off in enumerate(param_lists):
-        struct.pack_into("<I", blob, proto_param_off_pos[i], off)
-
     header = bytearray(0x70)
     header[0:8] = b"dex\n035\x00"
+    # 回填 string_ids 与 proto 参数表偏移
+    for i, o in enumerate(str_offsets):
+        struct.pack_into("<I", blob, str_off_pos + 4 * i, o)
+    for pos, off in zip(proto_param_off_pos, param_lists):
+        struct.pack_into("<I", blob, pos, off)
+
     struct.pack_into("<I", header, 32, file_size)
     struct.pack_into("<I", header, 36, 0x70)
     struct.pack_into("<I", header, 40, 0x12345678)
-    struct.pack_into("<I", header, 44, 0)  # link_size
-    struct.pack_into("<I", header, 48, 0)  # link_off
-    struct.pack_into("<I", header, 52, map_off)
     struct.pack_into("<I", header, 56, len(strings))
     struct.pack_into("<I", header, 60, str_off_pos)
     struct.pack_into("<I", header, 64, len(types))
     struct.pack_into("<I", header, 68, type_off)
     struct.pack_into("<I", header, 72, len(protos))
     struct.pack_into("<I", header, 76, proto_off)
-    struct.pack_into("<I", header, 80, 0)  # field_ids_size
-    struct.pack_into("<I", header, 84, 0)  # field_ids_off
-    struct.pack_into("<I", header, 88, len(methods) + len(foreign))
+    struct.pack_into("<I", header, 80, 0)
+    struct.pack_into("<I", header, 84, 0)
+    struct.pack_into("<I", header, 88, len(methods) + len(foreign) + len(inner_methods))
     struct.pack_into("<I", header, 92, method_off)
-    struct.pack_into("<I", header, 96, 1)  # class_defs_size
+    struct.pack_into("<I", header, 96, 2)  # class_defs_size
     struct.pack_into("<I", header, 100, class_def_off)
     struct.pack_into("<I", header, 104, file_size - 0x70)  # data_size
     struct.pack_into("<I", header, 108, 0x70)  # data_off

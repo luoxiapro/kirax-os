@@ -548,8 +548,8 @@
     { t: "  getSystemService -> LayoutInflater", c: "o" },
     { t: "  Looper.getMainLooper -> ok", c: "o" },
     { t: "$ zgf click hello.apk --id 0x7f020003", c: "p" },
-    { t: "  click -> onBtnClick(View)", c: "o" },
-    { t: "  setText -> 按钮被点了一下", c: "ok" },
+    { t: "  click -> Main$1.onClick(View) listener#18", c: "o" },
+    { t: "  setText -> 监听器回调成功", c: "ok" },
     { t: "$ zgf inspect Studio.apk", c: "p" },
     { t: "  257909 条指令 / 0 条未实现", c: "ok" }
   ];

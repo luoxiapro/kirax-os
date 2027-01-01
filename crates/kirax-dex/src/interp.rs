@@ -109,6 +109,8 @@ pub enum UiNode {
 pub struct ViewMeta {
     pub id: u32,
     pub onclick: Option<String>,
+    /// setOnClickListener 注册的监听器句柄（0 = 未注册）
+    pub listener: u32,
 }
 
 pub struct Interp<'a> {
@@ -129,6 +131,8 @@ pub struct Interp<'a> {
     layouts: Option<alloc::boxed::Box<dyn Fn(u32) -> Option<UiNode>>>,
     /// 视图句柄 → (资源 id, 点击方法名)
     views: BTreeMap<u32, ViewMeta>,
+    /// 最近一次 setContentView 的根视图（监听器里没有 Activity 引用时兜底）
+    root: u32,
 }
 
 impl<'a> Interp<'a> {
@@ -145,6 +149,7 @@ impl<'a> Interp<'a> {
             native_log: Vec::new(),
             layouts: None,
             views: BTreeMap::new(),
+            root: 0,
         }
     }
 
@@ -159,7 +164,7 @@ impl<'a> Interp<'a> {
             UiNode::Container(spec, kids) => {
                 let cls = alloc::format!("Landroid/widget/{};", spec.class);
                 let h = self.alloc_obj(cls);
-                self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone() });
+                self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone(), listener: 0 });
                 let mut handles = Vec::with_capacity(kids.len());
                 for k in kids {
                     handles.push(self.build_ui(k));
@@ -172,7 +177,7 @@ impl<'a> Interp<'a> {
             UiNode::Text(spec, text) => {
                 let cls = alloc::format!("Landroid/widget/{};", spec.class);
                 let h = self.alloc_obj(cls);
-                self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone() });
+                self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone(), listener: 0 });
                 if let Some(t) = text {
                     if let Some(o) = self.objects.get_mut(h as usize - 1) {
                         o.text = Some(t.clone());
@@ -237,10 +242,37 @@ impl<'a> Interp<'a> {
     pub fn click(&mut self, activity: u32, view_id: u32) -> R<Option<u32>> {
         let root = self.content_view(activity).ok_or(InterpErr::BadObject)?;
         let v = self.find_view(root, view_id).ok_or(InterpErr::BadObject)?;
+        // 1) 优先走 setOnClickListener 注册的监听器（真实 APK 的常规写法）
+        let listener = self.views.get(&v).map(|m| m.listener).unwrap_or(0);
+        if listener != 0 {
+            let lcls = self.objects.get(listener as usize - 1).ok_or(InterpErr::BadObject)?.class.clone();
+            if let Some(mid) = self
+                .dex
+                .methods
+                .iter()
+                .find(|m| m.class == lcls && m.name == "onClick" && m.shorty == "(Landroid/view/View;)V")
+                .map(|m| m.idx)
+            {
+                self.native_log.push(alloc::format!(
+                    "click(#{:#010x}) -> {}.onClick(View) listener#{}",
+                    view_id,
+                    type_short(&lcls),
+                    listener
+                ));
+                self.invoke_instance(mid, listener, &[v], false)?;
+                return Ok(Some(v));
+            }
+            self.native_log.push(alloc::format!(
+                "click(#{:#010x}): 监听器 {} 没有 onClick(View)V，回退到 android:onClick",
+                view_id,
+                type_short(&lcls)
+            ));
+        }
+        // 2) 回退到布局 XML 上的 android:onClick
         let onclick = match self.views.get(&v).and_then(|m| m.onclick.clone()) {
             Some(n) => n,
             None => {
-                self.native_log.push(alloc::format!("click(#{:#010x}): 没有绑定点击方法", view_id));
+                self.native_log.push(alloc::format!("click(#{:#010x}): 既无监听器也无 android:onClick", view_id));
                 return Ok(None);
             }
         };
@@ -1372,14 +1404,33 @@ impl<'a> Interp<'a> {
             "Landroid/view/View;->invalidate()V" | "Landroid/view/View;->requestLayout()V" => Ok(0),
             "Landroid/view/View;->setOnClickListener(Landroid/view/View$OnClickListener;)V" => {
                 let l = arg(0)?;
-                self.native_log.push(alloc::format!("setOnClickListener(view#{}, listener#{})", this, l));
+                match self.views.get_mut(&this) {
+                    Some(m) => {
+                        m.listener = l;
+                        self.native_log.push(alloc::format!("setOnClickListener(view#{}, listener#{})", this, l));
+                    }
+                    None => {
+                        self.native_log
+                            .push(alloc::format!("setOnClickListener: 句柄 {} 不是视图，监听器丢弃", this));
+                    }
+                }
                 Ok(0)
             }
 
             "Landroid/view/View;->findViewById(I)Landroid/view/View;"
             | "Landroid/app/Activity;->findViewById(I)Landroid/view/View;" => {
                 let id = arg(0)? as u32;
-                let root = self.content_view(this).unwrap_or(this);
+                // Activity 自己有内容视图就用它；监听器/子控件调用时退回最近一次的根视图
+                let root = match self.content_view(this) {
+                    Some(r) if r != 0 => r,
+                    _ => {
+                        if self.root != 0 {
+                            self.root
+                        } else {
+                            this
+                        }
+                    }
+                };
                 let found = self.find_view(root, id);
                 match found {
                     Some(h) => {
@@ -1403,9 +1454,10 @@ impl<'a> Interp<'a> {
                         let h = self.build_ui(&n);
                         if let Some(o) = self.objects.get_mut(this as usize - 1) {
                             o.fields.insert(u32::MAX, h);
-                            self.native_log
-                                .push(alloc::format!("setContentView(layout #{:#010x} -> view#{})", resid, h));
                         }
+                        self.root = h;
+                        self.native_log
+                            .push(alloc::format!("setContentView(layout #{:#010x} -> view#{})", resid, h));
                         Ok(0)
                     }
                     None => {
@@ -1419,8 +1471,9 @@ impl<'a> Interp<'a> {
                 let v = arg(0)?;
                 if let Some(o) = self.objects.get_mut(this as usize - 1) {
                     o.fields.insert(u32::MAX, v);
-                    self.native_log.push(alloc::format!("setContentView(view#{})", v));
                 }
+                self.root = v;
+                self.native_log.push(alloc::format!("setContentView(view#{})", v));
                 Ok(0)
             }
 

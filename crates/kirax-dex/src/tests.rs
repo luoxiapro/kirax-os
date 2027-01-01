@@ -497,8 +497,16 @@ fn click_runs_onclick_from_layout() {
     ip.click(act, 0x7f02_0003).expect("click");
     let root = ip.content_view(act).expect("content view");
     let json = ip.ui_json(root);
-    assert!(json.contains("按钮被点了一下"), "json={}", json);
-    assert!(ip.native_log.iter().any(|l| l.contains("findViewById(#0x7f020002)")), "log={:?}", ip.native_log);
+    assert!(
+        json.contains("监听器回调成功") || json.contains("按钮被点了一下"),
+        "json={}",
+        json
+    );
+    assert!(
+        ip.native_log.iter().any(|l| l.contains("findViewById(#0x7f020002)")),
+        "log={:?}",
+        ip.native_log
+    );
 }
 
 /// 没绑 onClick 的控件：点击只记日志，不报错
