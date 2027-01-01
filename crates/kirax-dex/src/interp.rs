@@ -477,7 +477,7 @@ impl<'a> Interp<'a> {
             }
 
             // ---------- cmp（23x，2 units） ----------
-            0x2d..=0x30 => return Err(InterpErr::UnsupportedOp(op)), // 浮点比较（浮点路线图）
+            0x2f | 0x30 => return Err(InterpErr::UnsupportedOp(op)), // double 比较（路线图）
             0x31 => {
                 // cmp-long（23x，2 units：A=word0 低 8，B=word1 低字节、C=word1 高字节）
                 let a = (inst & 0xff) as usize;
@@ -611,6 +611,18 @@ impl<'a> Interp<'a> {
                         let v = (self.wide(b)? & 0xffff_ffff) as u32;
                         self.set_reg(a, v)?;
                     }
+                    0x7f => {
+                        let v = -f32::from_bits(self.reg(b)?);
+                        self.set_reg(a, v.to_bits())?;
+                    }
+                    0x82 => {
+                        let v = f32::from_bits(self.reg(b)?) as i32 as u32;
+                        self.set_reg(a, v)?;
+                    }
+                    0x83 => {
+                        let v = (self.reg(b)? as i32 as f32).to_bits();
+                        self.set_reg(a, v)?;
+                    }
                     0x8d => {
                         let v = (self.reg(b)? as u8 as i8) as u32;
                         self.set_reg(a, v)?;
@@ -641,7 +653,7 @@ impl<'a> Interp<'a> {
                 nxt!(2)
             }
             // 二进制 long（23x，2 units）
-            0x9c..=0xa6 => {
+            0x9b..=0xa5 => {
                 let a = (inst & 0xff) as usize;
                 let w1 = word(insns, pc + 2)?;
                 let b = (w1 & 0xff) as usize;
@@ -652,7 +664,40 @@ impl<'a> Interp<'a> {
                 self.set_wide(a, v)?;
                 nxt!(2)
             }
-            0xa7..=0xaf => return Err(InterpErr::UnsupportedOp(op)), // 浮点 binop（路线图）
+            // 二进制 float（23x，2 units）：寄存器里存 f32 的位模式
+            0xa6..=0xaa => {
+                let a = (inst & 0xff) as usize;
+                let w1 = word(insns, pc + 2)?;
+                let b = (w1 & 0xff) as usize;
+                let c = (w1 >> 8) as usize;
+                let x = f32::from_bits(self.reg(b)?);
+                let y = f32::from_bits(self.reg(c)?);
+                let v = binop_float(op, x, y);
+                self.set_reg(a, v.to_bits())?;
+                nxt!(2)
+            }
+            0xab..=0xaf => return Err(InterpErr::UnsupportedOp(op)), // double binop（路线图）
+
+            // cmpl-float / cmpg-float（23x）：A=结果（-1/0/1），B、C 为操作数
+            0x2d | 0x2e => {
+                let a = (inst & 0xff) as usize;
+                let w1 = word(insns, pc + 2)?;
+                let b = (w1 & 0xff) as usize;
+                let c = (w1 >> 8) as usize;
+                let x = f32::from_bits(self.reg(b)?);
+                let y = f32::from_bits(self.reg(c)?);
+                let v: i32 = if x.is_nan() || y.is_nan() {
+                    if op == 0x2e { 1 } else { -1 } // cmpg 用 1，cmpl 用 -1
+                } else if x > y {
+                    1
+                } else if x < y {
+                    -1
+                } else {
+                    0
+                };
+                self.set_reg(a, v as u32)?;
+                nxt!(2)
+            }
 
             // ---------- binop/2addr（12x，1 unit） ----------
             0xb0..=0xcf => {
@@ -669,8 +714,13 @@ impl<'a> Interp<'a> {
                     let y = self.wide(b)? as i64;
                     let v = binop_long_2addr(op, x, y)?;
                     self.set_wide(a, v)?;
+                } else if op <= 0xca {
+                    let x = f32::from_bits(self.reg(a)?);
+                    let y = f32::from_bits(self.reg(b)?);
+                    let v = binop_float(op - 0x20, x, y); // 0xc6.. 与 0xa6.. 同语义
+                    self.set_reg(a, v.to_bits())?;
                 } else {
-                    return Err(InterpErr::UnsupportedOp(op)); // 浮点 /2addr
+                    return Err(InterpErr::UnsupportedOp(op)); // double /2addr
                 }
                 nxt!(1)
             }
@@ -1443,17 +1493,17 @@ fn binop_lit8(op: u8, x: i32, lit: i32) -> R<i32> {
 
 fn binop_long(op: u8, x: i64, y: i64) -> R<i64> {
     Ok(match op {
-        0x9c => x.wrapping_add(y),
-        0x9d => x.wrapping_sub(y),
-        0x9e => x.wrapping_mul(y),
-        0x9f => if y == 0 { 0 } else { x.wrapping_div(y) },
-        0xa0 => if y == 0 { 0 } else { x.wrapping_rem(y) },
-        0xa1 => x & y,
-        0xa2 => x | y,
-        0xa3 => x ^ y,
-        0xa4 => x.wrapping_shl(y as u32 & 63),
-        0xa5 => x.wrapping_shr(y as u32 & 63),
-        0xa6 => ((x as u64).wrapping_shr(y as u32 & 63)) as i64,
+        0x9b => x.wrapping_add(y),
+        0x9c => x.wrapping_sub(y),
+        0x9d => x.wrapping_mul(y),
+        0x9e => if y == 0 { 0 } else { x.wrapping_div(y) },
+        0x9f => if y == 0 { 0 } else { x.wrapping_rem(y) },
+        0xa0 => x & y,
+        0xa1 => x | y,
+        0xa2 => x ^ y,
+        0xa3 => x.wrapping_shl(y as u32 & 63),
+        0xa4 => x.wrapping_shr(y as u32 & 63),
+        0xa5 => ((x as u64).wrapping_shr(y as u32 & 63)) as i64,
         _ => return Err(InterpErr::UnsupportedOp(op)),
     })
 }
@@ -1473,6 +1523,17 @@ fn binop_long_2addr(op: u8, x: i64, y: i64) -> R<i64> {
         0xc5 => ((x as u64).wrapping_shr(y as u32 & 63)) as i64,
         _ => return Err(InterpErr::UnsupportedOp(op)),
     })
+}
+
+fn binop_float(op: u8, x: f32, y: f32) -> f32 {
+    match op {
+        0xa6 => x + y,
+        0xa7 => x - y,
+        0xa8 => x * y,
+        0xa9 => x / y,
+        0xaa => x % y,
+        _ => f32::NAN,
+    }
 }
 
 fn str_hash(s: &str) -> u32 {

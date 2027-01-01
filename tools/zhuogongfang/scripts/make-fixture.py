@@ -94,6 +94,7 @@ def build_dex():
         "fillProbe",  # 32
         "instanceProbe",  # 33
         "classProbe",  # 34
+        "floatProbe",  # 49
         "Landroid/widget/TextView;",  # 35
         "Landroid/widget/LinearLayout;",  # 36
         "Landroid/content/Context;",  # 37
@@ -108,6 +109,7 @@ def build_dex():
         "KiraX 2027 桌面",  # 46
         "addView",  # 47
         "卓工坊 runtime v0.2",  # 48
+        "floatProbe",  # 49
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -156,6 +158,7 @@ def build_dex():
         (0, 0, s_index["fillProbe"]),     # ()I
         (0, 0, s_index["instanceProbe"]),  # ()I
         (0, 0, s_index["classProbe"]),     # ()I
+        (0, 0, s_index["floatProbe"]),     # ()I
     ]
     # 外部类的方法只进 method_ids（供 invoke 解析），不进 Main 的 class_data
     foreign = [
@@ -388,6 +391,22 @@ def build_dex():
         struct.pack("<H", i) for i in class_units
     )
 
+    # floatProbe：(1.5 + 2.5) * 2.0 / 2.5 = 6.4 -> int 6；再 cmpl-float 与 1.5 比较得 1；合计 7
+    flt_units = [
+        0x0015, 0x3FC0,   # u0-1  const/high16 v0, 1.5f
+        0x0115, 0x4020,   # u2-3  const/high16 v1, 2.5f（A 是整字节）
+        0x02A6, 0x0100,   # u4-5  add-float v2, v0, v1   -> 4.0
+        0x02A8, 0x0202,   # u6-7  mul-float v2, v2, v2   -> 16.0
+        0x02A9, 0x0102,   # u8-9  div-float v2, v2, v1   -> 6.4
+        0x1282,           # u10   float-to-int v1, v2     -> 6（A 高半字节）
+        0x032D, 0x0002,   # u11-12 cmpl-float v3, v2, v0 -> 1（w1 = C<<8|B）
+        0x13B0,           # u13   add-int/2addr v1, v3 -> 7（A 高半字节=1）
+        0x010F,           # u14   return v1
+    ]
+    code_flt = struct.pack("<HHHHII", 4, 0, 0, 0, 0, len(flt_units)) + b"".join(
+        struct.pack("<H", i) for i in flt_units
+    )
+
     code_pick = struct.pack("<HHHHII", 4, 1, 0, 0, 0, len(pick)) + b"".join(
         struct.pack("<H", i) for i in pick
     )
@@ -442,7 +461,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)
