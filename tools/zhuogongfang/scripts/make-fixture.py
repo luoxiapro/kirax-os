@@ -115,6 +115,12 @@ def build_dex():
         "(I)Landroid/view/View;",  # 53
         "findViewById",  # 54
         "(Landroid/view/View;)V",  # 55 onBtnClick 原型
+        "getSystemService",  # 56
+        "(Ljava/lang/String;)Ljava/lang/Object;",  # 57
+        "Landroid/os/Looper;",  # 58
+        "getMainLooper",  # 59
+        "()Landroid/os/Looper;",  # 60
+        "layout_inflater",  # 61
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -133,10 +139,13 @@ def build_dex():
         s_index["Landroid/view/View;"],
         s_index["Ljava/lang/CharSequence;"],
         s_index["Landroid/app/Activity;"],
+        s_index["Landroid/os/Looper;"],
     ]
     # proto: (shorty_idx, return_type_idx, params)
     BUNDLE, SB, STR, INT = 5, 6, 7, 8
     TV, LL, CTX, VIEW, CHSEQ, ACT = 9, 10, 11, 12, 13, 14
+    LOOPER = 15
+    OBJ = 1
     protos = [
         (s_index["()I"], 2, []),                          # 0 ()I
         (s_index["(I)I"], 2, [2]),                        # 1 (I)I
@@ -153,6 +162,8 @@ def build_dex():
         (s_index["(I)V"], 3, [2]),                                    # 12 setContentView(int)
         (s_index["(I)Landroid/view/View;"], VIEW, [2]),               # 13 findViewById(int)View
         (s_index["(Landroid/view/View;)V"], 3, [VIEW]),               # 14 (View)V
+        (s_index["(Ljava/lang/String;)Ljava/lang/Object;"], OBJ, [STR]),  # 15 getSystemService
+        (s_index["()Landroid/os/Looper;"], LOOPER, []),                # 16 getMainLooper
     ]
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
@@ -190,11 +201,15 @@ def build_dex():
         (LL, 11, s_index["addView"]),     # addView(View)V
         (ACT, 12, s_index["setContentView"]),  # Activity.setContentView(int)V（走资源表）
         (VIEW, 13, s_index["findViewById"]),   # Activity.findViewById(int)View
+        (CTX, 15, s_index["getSystemService"]),  # Context.getSystemService(String)
+        (LOOPER, 16, s_index["getMainLooper"]),  # Looper.getMainLooper()
     ]
     M_TV_INIT, M_SETTEXT, M_SETCV = FB + 6, FB + 7, FB + 8
     M_LL_INIT, M_ADDVIEW = FB + 9, FB + 10
     M_SETCV_INT = FB + 11
     M_FINDVIEW = FB + 12
+    M_GETSVC = FB + 13
+    M_LOOPER = FB + 14
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -333,6 +348,11 @@ def build_dex():
         0x206E, M_SETCV, 0x0006,          # invoke-virtual {v6(this), v0}, setContentView(View)
         0x0015, 0x7F01,                   # const/high16 v0, 0x7f010000（R.layout.main）
         0x206E, M_SETCV_INT, 0x0006,      # invoke-virtual {v6, v0}, setContentView(int)
+        0x011A, s_index["layout_inflater"],  # const-string v1, "layout_inflater"
+        0x206E, M_GETSVC, 0x0016,         # invoke-virtual {v6(this), v1}, getSystemService
+        0x000C,                           # move-result-object v0
+        0x0071, M_LOOPER, 0x0000,         # invoke-static {}, Looper.getMainLooper()
+        0x000C,                           # move-result-object v0
         0x000E,                           # return-void
     ]
     # ins=2：this + savedInstanceState（receivers 也算入参）；registers=6 让 this 落在 v4

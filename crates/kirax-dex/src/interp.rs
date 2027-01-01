@@ -183,6 +183,30 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// 同步执行一个 Runnable：找到它的 run()V 就跑，找不到就记日志
+    fn run_runnable(&mut self, task: u32) {
+        if task == 0 {
+            return;
+        }
+        let cls = match self.objects.get(task as usize - 1) {
+            Some(o) => o.class.clone(),
+            None => return,
+        };
+        let mid = self
+            .dex
+            .methods
+            .iter()
+            .find(|m| m.class == cls && m.name == "run" && m.shorty == "()V")
+            .map(|m| m.idx);
+        if let Some(mid) = mid {
+            if let Err(e) = self.invoke_instance(mid, task, &[], false) {
+                self.native_log.push(alloc::format!("run() 执行失败: {:?}", e));
+            }
+        } else {
+            self.native_log.push(alloc::format!("run(): {} 没有 run()V，跳过", type_short(&cls)));
+        }
+    }
+
     /// 按资源 id 在视图树里找控件（等价 Activity.findViewById）
     pub fn find_view(&self, root: u32, id: u32) -> Option<u32> {
         if root == 0 {
@@ -1277,6 +1301,81 @@ impl<'a> Interp<'a> {
                 }
                 Ok(0)
             }
+            // ---- Context / Looper / Handler：让真实 APK 的 onCreate 头几行能过 ----
+            "Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;" => {
+                let name = self.text_of(arg(0)?)?;
+                let cls = match name.as_str() {
+                    "layout_inflater" => "Landroid/view/LayoutInflater;",
+                    "window" => "Landroid/view/WindowManager;",
+                    "activity" => "Landroid/app/ActivityManager;",
+                    _ => "Landroid/content/Context;",
+                };
+                let h = self.alloc_obj(String::from(cls));
+                self.native_log
+                    .push(alloc::format!("getSystemService(\"{}\") -> view#{}({})", name, h, type_short(cls)));
+                Ok(h as u64)
+            }
+            "Landroid/app/Activity;->getApplicationContext()Landroid/content/Context;"
+            | "Landroid/content/Context;->getApplicationContext()Landroid/content/Context;" => Ok(this as u64),
+            "Landroid/app/Activity;->getBaseContext()Landroid/content/Context;" => Ok(this as u64),
+            "Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;" => {
+                let h = self.alloc_obj(String::from("Landroid/os/Looper;"));
+                self.native_log.push(alloc::format!("Looper.getMainLooper() -> view#{}", h));
+                Ok(h as u64)
+            }
+            "Landroid/os/Looper;->myLooper()Landroid/os/Looper;" => {
+                let h = self.alloc_obj(String::from("Landroid/os/Looper;"));
+                Ok(h as u64)
+            }
+            "Landroid/os/Looper;->prepare()V" | "Landroid/os/Looper;->loop()V" => {
+                self.native_log.push(String::from("Looper.prepare/loop: 主线程已就绪，忽略"));
+                Ok(0)
+            }
+            "Landroid/os/Handler;-><init>()V" | "Landroid/os/Handler;-><init>(Landroid/os/Looper;)V" => Ok(0),
+            "Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z"
+            | "Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z" => {
+                let task = arg(0)?;
+                self.native_log.push(alloc::format!("Handler.post -> runnable#{}（同步执行）", task));
+                self.run_runnable(task);
+                Ok(1)
+            }
+            "Landroid/app/Activity;->runOnUiThread(Ljava/lang/Runnable;)V" => {
+                let task = arg(0)?;
+                self.native_log.push(alloc::format!("runOnUiThread -> runnable#{}", task));
+                self.run_runnable(task);
+                Ok(0)
+            }
+            // ---- View 常用属性 ----
+            "Landroid/view/View;->setVisibility(I)V" => {
+                if let Some(o) = self.objects.get_mut(this as usize - 1) {
+                    o.fields.insert(0x0F5E, arg(0)? as u32);
+                }
+                Ok(0)
+            }
+            "Landroid/view/View;->getVisibility()I" => Ok(self
+                .objects
+                .get(this as usize)
+                .and_then(|o| o.fields.get(&0x0F5E).copied())
+                .unwrap_or(0) as u64),
+            "Landroid/view/View;->setEnabled(Z)V" | "Landroid/view/View;->setClickable(Z)V" => Ok(0),
+            "Landroid/view/View;->setId(I)V" => {
+                let id = arg(0)? as u32;
+                if let Some(m) = self.views.get_mut(&this) {
+                    m.id = id;
+                }
+                Ok(0)
+            }
+            "Landroid/view/View;->getId()I" => {
+                Ok(self.views.get(&this).map(|m| m.id).unwrap_or(0) as u64)
+            }
+            "Landroid/view/View;->setBackgroundColor(I)V" => Ok(0),
+            "Landroid/view/View;->invalidate()V" | "Landroid/view/View;->requestLayout()V" => Ok(0),
+            "Landroid/view/View;->setOnClickListener(Landroid/view/View$OnClickListener;)V" => {
+                let l = arg(0)?;
+                self.native_log.push(alloc::format!("setOnClickListener(view#{}, listener#{})", this, l));
+                Ok(0)
+            }
+
             "Landroid/view/View;->findViewById(I)Landroid/view/View;"
             | "Landroid/app/Activity;->findViewById(I)Landroid/view/View;" => {
                 let id = arg(0)? as u32;
@@ -1400,6 +1499,7 @@ impl<'a> Interp<'a> {
 
     fn text_of(&self, h: u32) -> R<String> {
         if h == 0 {
+            // setText(null) 在 Android 里合法：等价于置空
             return Ok(String::new());
         }
         let o = self.objects.get(h as usize - 1).ok_or(InterpErr::BadObject)?;
@@ -1407,6 +1507,11 @@ impl<'a> Interp<'a> {
     }
 
     fn set_text(&mut self, h: u32, t: String) -> R<()> {
+        if h == 0 {
+            // 控件为空（例如 findViewById 没命中）：按 Android 的宽容语义吞掉，不崩
+            self.native_log.push(String::from("setText(null): 忽略"));
+            return Ok(());
+        }
         let o = self.objects.get_mut(h as usize - 1).ok_or(InterpErr::BadObject)?;
         o.text = Some(t);
         Ok(())

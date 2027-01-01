@@ -512,3 +512,16 @@ fn click_without_onclick_is_quiet() {
     // 没有解析器 → 内容视图还是手工构建的树，控件没有 id，找不到就报 BadObject
     assert!(ip.click(act, 0x7f02_0003).is_err());
 }
+
+/// Context / Looper 桩：onCreate 头几行的系统调用不再变成 UnsupportedOp
+#[test]
+fn context_and_looper_stubs() {
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = crate::dex::DexFile::parse(data).expect("parse");
+    let mut ip = crate::interp::Interp::new(&dex);
+    ip.launch_activity("Lcom/zgf/demo/Main;").expect("launch");
+    let log = ip.native_log.join("\n");
+    assert!(log.contains("getSystemService"), "log={}", log);
+    assert!(log.contains("LayoutInflater"), "log={}", log);
+    assert!(log.contains("Looper.getMainLooper"), "log={}", log);
+}
