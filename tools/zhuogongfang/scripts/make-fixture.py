@@ -94,7 +94,6 @@ def build_dex():
         "fillProbe",  # 32
         "instanceProbe",  # 33
         "classProbe",  # 34
-        "floatProbe",  # 49
         "Landroid/widget/TextView;",  # 35
         "Landroid/widget/LinearLayout;",  # 36
         "Landroid/content/Context;",  # 37
@@ -160,6 +159,12 @@ def build_dex():
         (0, 0, s_index["classProbe"]),     # ()I
         (0, 0, s_index["floatProbe"]),     # ()I
     ]
+    # 外部方法 id 从 Main 的方法个数之后开始，动态算，别再手写魔数
+    FB = len(methods)
+    M_INIT, M_APPEND_I, M_APPEND_S = FB, FB + 1, FB + 2
+    M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = FB + 3, FB + 4, FB + 5
+    M_TV_INIT, M_SETTEXT, M_SETCV = FB + 6, FB + 7, FB + 8
+    M_LL_INIT, M_ADDVIEW = FB + 9, FB + 10
     # 外部类的方法只进 method_ids（供 invoke 解析），不进 Main 的 class_data
     foreign = [
         (SB, 8, s_index["<init>"]),
@@ -174,8 +179,8 @@ def build_dex():
         (LL, 9, s_index["<init>"]),       # LinearLayout.<init>(Context)V
         (LL, 11, s_index["addView"]),     # addView(View)V
     ]
-    M_TV_INIT, M_SETTEXT, M_SETCV = 17, 18, 19
-    M_LL_INIT, M_ADDVIEW = 20, 21
+    M_TV_INIT, M_SETTEXT, M_SETCV = FB + 6, FB + 7, FB + 8
+    M_LL_INIT, M_ADDVIEW = FB + 9, FB + 10
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -284,7 +289,6 @@ def build_dex():
     #   int n = sb.toString().length();
     # method_ids：Main 的 7 个占 0..6，外部方法从 7 起
     # Main 的方法占 0..8（9 个），外部方法从 9 起
-    M_INIT, M_APPEND_I, M_APPEND_S, M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = 11, 12, 13, 14, 15, 16
     oncreate = [
         0x0022, SB,                       # u0-1 new-instance v0, StringBuilder
         0x1070, M_INIT, 0x0000,           # u2-4 invoke-direct {v0}, <init>()V
