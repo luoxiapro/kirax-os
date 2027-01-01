@@ -118,6 +118,35 @@ fn main() {
                 }
             }
         }
+        "ui" => {
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            let mut activity = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--activity" => {
+                        activity = args.get(i + 1).cloned().unwrap_or_default();
+                        i += 2;
+                    }
+                    other => {
+                        if activity.is_empty() {
+                            activity = other.to_string();
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            match zhuogongfang::run::ui(apk, if activity.is_empty() { "com.zgf.demo.Main" } else { &activity }) {
+                Ok(json) => println!("{}", json),
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
         "launch" => {
             let Some(apk) = args.get(1) else {
                 eprintln!("缺少 APK 路径");

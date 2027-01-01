@@ -94,6 +94,20 @@ def build_dex():
         "fillProbe",  # 32
         "instanceProbe",  # 33
         "classProbe",  # 34
+        "Landroid/widget/TextView;",  # 35
+        "Landroid/widget/LinearLayout;",  # 36
+        "Landroid/content/Context;",  # 37
+        "Landroid/view/View;",  # 38
+        "Ljava/lang/CharSequence;",  # 39
+        "Landroid/app/Activity;",  # 40
+        "setText",  # 41
+        "setContentView",  # 42
+        "(Landroid/content/Context;)V",  # 43
+        "(Ljava/lang/CharSequence;)V",  # 44
+        "(Landroid/view/View;)V",  # 45
+        "KiraX 2027 桌面",  # 46
+        "addView",  # 47
+        "卓工坊 runtime v0.2",  # 48
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -106,9 +120,16 @@ def build_dex():
         s_index["Ljava/lang/StringBuilder;"],
         s_index["Ljava/lang/String;"],
         s_index["Ljava/lang/Integer;"],
+        s_index["Landroid/widget/TextView;"],
+        s_index["Landroid/widget/LinearLayout;"],
+        s_index["Landroid/content/Context;"],
+        s_index["Landroid/view/View;"],
+        s_index["Ljava/lang/CharSequence;"],
+        s_index["Landroid/app/Activity;"],
     ]
     # proto: (shorty_idx, return_type_idx, params)
     BUNDLE, SB, STR, INT = 5, 6, 7, 8
+    TV, LL, CTX, VIEW, CHSEQ, ACT = 9, 10, 11, 12, 13, 14
     protos = [
         (s_index["()I"], 2, []),                          # 0 ()I
         (s_index["(I)I"], 2, [2]),                        # 1 (I)I
@@ -119,6 +140,9 @@ def build_dex():
         (s_index["(I)Ljava/lang/String;"], STR, [2]),      # 6
         (s_index["(I)Ljava/lang/StringBuilder;"], SB, [2]),  # 7
         (s_index["()V"], 3, []),                          # 8 构造器原型
+        (s_index["(Landroid/content/Context;)V"], 3, [CTX]),          # 9
+        (s_index["(Ljava/lang/CharSequence;)V"], 3, [CHSEQ]),         # 10
+        (s_index["(Landroid/view/View;)V"], 3, [VIEW]),               # 11
     ]
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
@@ -141,7 +165,14 @@ def build_dex():
         (SB, 5, s_index["toString"]),
         (STR, 0, s_index["length"]),
         (INT, 6, s_index["toString"]),   # Integer.toString(I)
+        (TV, 9, s_index["<init>"]),      # TextView.<init>(Context)V
+        (TV, 10, s_index["setText"]),    # TextView.setText(CharSequence)V
+        (ACT, 11, s_index["setContentView"]),  # Activity.setContentView(View)V
+        (LL, 9, s_index["<init>"]),       # LinearLayout.<init>(Context)V
+        (LL, 11, s_index["addView"]),     # addView(View)V
     ]
+    M_TV_INIT, M_SETTEXT, M_SETCV = 17, 18, 19
+    M_LL_INIT, M_ADDVIEW = 20, 21
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -266,10 +297,23 @@ def build_dex():
         0x010C,                           # u24 move-result-object v1
         0x106E, M_STR_LEN, 0x0000,        # u25-27 invoke-virtual {v1}, String.length()
         0x020A,                           # u28 move-result v2
-        0x000E,                           # u29 return-void
+        0x0022, LL,                       # new-instance v0, LinearLayout
+        0x2070, M_LL_INIT, 0x0060,        # invoke-direct {v0, v6(this)}, <init>(Context)
+        0x0122, TV,                       # new-instance v1, TextView
+        0x2070, M_TV_INIT, 0x0061,        # invoke-direct {v1, v6(this)}, <init>(Context)
+        0x021A, s_index["KiraX 2027 桌面"],  # const-string v2, "..."（A 在 byte1）
+        0x206E, M_SETTEXT, 0x0021,        # invoke-virtual {v1, v2}, setText
+        0x206E, M_ADDVIEW, 0x0010,        # invoke-virtual {v0, v1}, addView
+        0x0322, TV,                       # new-instance v3, TextView
+        0x2070, M_TV_INIT, 0x0063,        # invoke-direct {v3, v6(this)}, <init>(Context)
+        0x041A, s_index["卓工坊 runtime v0.2"],  # const-string v4, "..."
+        0x206E, M_SETTEXT, 0x0043,        # invoke-virtual {v3, v4}, setText
+        0x206E, M_ADDVIEW, 0x0030,        # invoke-virtual {v0, v3}, addView
+        0x206E, M_SETCV, 0x0006,          # invoke-virtual {v6(this), v0}, setContentView
+        0x000E,                           # u43 return-void
     ]
-    # ins=2：this + savedInstanceState（receivers 也算入参）
-    code_oncreate = struct.pack("<HHHHII", 4, 2, 0, 0, 0, len(oncreate)) + b"".join(
+    # ins=2：this + savedInstanceState（receivers 也算入参）；registers=6 让 this 落在 v4
+    code_oncreate = struct.pack("<HHHHII", 8, 2, 0, 0, 0, len(oncreate)) + b"".join(
         struct.pack("<H", i) for i in oncreate
     )
 

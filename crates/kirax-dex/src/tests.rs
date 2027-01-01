@@ -409,3 +409,15 @@ mod tests {
         assert!(DexFile::parse(&b).is_err());
     }
 }
+
+#[test]
+fn ui_tree_from_oncreate() {
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = crate::dex::DexFile::parse(data).expect("parse");
+    let mut ip = crate::interp::Interp::new(&dex);
+    let json = ip.launch_ui_json("Lcom/zgf/demo/Main;").expect("ui");
+    assert!(json.contains("LinearLayout"), "json={}", json);
+    assert!(json.contains("TextView"), "json={}", json);
+    assert!(json.contains("KiraX 2027"), "json={}", json);
+    assert!(json.contains("\u{5353}\u{5de5}\u{574a}") || json.contains("卓工坊"), "json={}", json);
+}

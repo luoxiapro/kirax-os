@@ -151,6 +151,16 @@ pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
     }
 }
 
+/// 跑 Activity 生命周期，输出 content view 的 JSON 树
+pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
+    let bytes = load_dex_bytes(apk)?;
+    let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    let cls = norm_class(activity);
+    let mut ip = Interp::new(&d);
+    ip.launch_ui_json(&cls)
+        .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))
+}
+
 pub fn pick_autorun(apk: &str) -> Result<Option<MethodRow>, String> {
     let rows = list(apk)?;
     Ok(rows

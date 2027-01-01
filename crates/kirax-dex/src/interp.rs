@@ -56,6 +56,8 @@ pub struct Obj {
     pub elem_slots: u8,
     /// 字符串内容（String / StringBuilder）；其它对象为 None
     pub text: Option<String>,
+    /// 子视图句柄（LinearLayout 等容器用；其它对象为空）
+    pub children: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -918,6 +920,7 @@ impl<'a> Interp<'a> {
             arr: Some(vec![0u32; cap]),
             elem_slots: slots,
             text: None,
+            children: Vec::new(),
         });
         Ok(self.objects.len() as u32)
     }
@@ -1024,7 +1027,7 @@ impl<'a> Interp<'a> {
     }
 
     fn alloc_obj(&mut self, class: String) -> u32 {
-        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None });
+        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None, children: Vec::new() });
         self.objects.len() as u32
     }
 
@@ -1032,7 +1035,7 @@ impl<'a> Interp<'a> {
         let keep = s.clone();
         let mut f = BTreeMap::new();
         f.insert(0, str_hash(&s));
-        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep) });
+        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep), children: Vec::new() });
         self.objects.len() as u32
     }
 
@@ -1074,6 +1077,35 @@ impl<'a> Interp<'a> {
             "Ljava/lang/Math;->max(II)I" => Ok(arg(0)?.max(arg(1)?) as u64),
             "Ljava/lang/Math;->min(II)I" => Ok(arg(0)?.min(arg(1)?) as u64),
             "Ljava/lang/Object;-><init>()V" | "Ljava/lang/Throwable;-><init>()V" => Ok(0),
+
+            // ---- 最小 UI 桩：TextView / LinearLayout / Activity.setContentView ----
+            "Landroid/widget/TextView;-><init>(Landroid/content/Context;)V"
+            | "Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V" => Ok(0),
+            "Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V" => {
+                let t = self.text_of(arg(0)?)?;
+                self.set_text(this, t)?;
+                Ok(0)
+            }
+            "Landroid/widget/TextView;->getText()Ljava/lang/CharSequence;" => {
+                let t = self.text_of(this)?;
+                let h = self.alloc_string(t);
+                Ok(h as u64)
+            }
+            "Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V" => {
+                let child = arg(0)?;
+                if let Some(o) = self.objects.get_mut(this as usize - 1) {
+                    o.children.push(child);
+                }
+                Ok(0)
+            }
+            "Landroid/app/Activity;->setContentView(Landroid/view/View;)V" => {
+                let v = arg(0)?;
+                if let Some(o) = self.objects.get_mut(this as usize - 1) {
+                    o.fields.insert(u32::MAX, v);
+                    self.native_log.push(alloc::format!("setContentView(view#{})", v));
+                }
+                Ok(0)
+            }
 
             "Ljava/lang/StringBuilder;-><init>()V" => {
                 self.set_text(this, String::new())?;
@@ -1204,10 +1236,96 @@ impl<'a> Interp<'a> {
         } else {
             out.push(String::from("（没有 onResume，跳过）"));
         }
+        if let Some(h) = self
+            .objects
+            .get(obj as usize - 1)
+            .and_then(|o| o.fields.get(&u32::MAX).copied())
+        {
+            out.push(String::from("界面树（setContentView 结果）:"));
+            self.render_view(h, 1, &mut out);
+        } else {
+            out.push(String::from("界面树: 未调用 setContentView"));
+        }
         for l in &self.native_log {
             out.push(alloc::format!("  [native] {}", l));
         }
         Ok(out)
+    }
+
+    /// 取 Activity 的 content view 句柄（None 表示没调用 setContentView）
+    pub fn content_view(&self, activity: u32) -> Option<u32> {
+        self.objects
+            .get(activity as usize - 1)
+            .and_then(|o| o.fields.get(&u32::MAX).copied())
+    }
+
+    /// 视图树 -> JSON（给外部渲染器用）
+    pub fn ui_json(&self, h: u32) -> String {
+        let mut out = String::new();
+        self.ui_json_into(h, &mut out);
+        out
+    }
+
+    fn ui_json_into(&self, h: u32, out: &mut String) {
+        let Some(o) = self.objects.get(h as usize - 1) else {
+            out.push_str("{\"type\":\"?\",\"children\":[]}");
+            return;
+        };
+        let ty = type_short(&o.class);
+        out.push_str(&alloc::format!("{{\"type\":\"{}\",\"text\":", json_escape(ty)));
+        match o.text.as_deref() {
+            Some(t) => out.push_str(&alloc::format!("\"{}\"", json_escape(t))),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"children\":[");
+        for (i, c) in o.children.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            self.ui_json_into(*c, out);
+        }
+        out.push_str("]}");
+    }
+
+    /// 把视图句柄渲染成缩进文本树（演示用，只认 class + text + children）
+    fn render_view(&self, h: u32, depth: usize, out: &mut Vec<String>) {
+        let pad = "  ".repeat(depth);
+        let Some(o) = self.objects.get(h as usize - 1) else {
+            out.push(alloc::format!("{}<无效句柄 {}>", pad, h));
+            return;
+        };
+        let name = type_short(&o.class);
+        match o.text.as_deref() {
+            Some(t) if !t.is_empty() => out.push(alloc::format!("{}{} \"{}\"", pad, name, t)),
+            _ => out.push(alloc::format!("{}{}", pad, name)),
+        }
+        for c in &o.children {
+            self.render_view(*c, depth + 1, out);
+        }
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+impl<'a> Interp<'a> {
+    /// 跑完生命周期后返回 content view 的 JSON 树（没 setContentView 返回 null）
+    pub fn launch_ui_json(&mut self, class: &str) -> R<String> {
+        let _ = self.launch_activity(class)?;
+        match self.content_view(1) {
+            Some(h) => Ok(self.ui_json(h)),
+            None => Ok(String::from("null")),
+        }
     }
 
     /// 调用轨迹（调试）
