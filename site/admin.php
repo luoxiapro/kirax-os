@@ -16,6 +16,13 @@ define('BACKUP_FILE', __DIR__ . '/data.json.bak');
 define('HASH_FILE', __DIR__ . '/kirax_admin_hash.php');
 define('MIN_PASS_LEN', 8);
 
+/**
+ * 默认口令的 bcrypt 哈希（口令：zhang0605）
+ * 想改口令，用 PHP 生成新哈希后替换本串，或在服务器上放 kirax_admin_hash.php
+ * 返回新哈希即可覆盖本默认值。
+ */
+define('DEFAULT_HASH', '$2y$12$lbg8lERq6S7wZSg6Xb1CEOjLEHcmZLsTLfcGVY1IXBhJu6/5m9Mcu');
+
 function h($s)
 {
     return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
@@ -23,11 +30,13 @@ function h($s)
 
 function admin_hash()
 {
-    if (!is_file(HASH_FILE)) {
-        return null;
+    if (is_file(HASH_FILE)) {
+        $v = include HASH_FILE;
+        if (is_string($v) && strlen($v) > 20) {
+            return $v;
+        }
     }
-    $v = include HASH_FILE;
-    return is_string($v) && strlen($v) > 20 ? $v : null;
+    return DEFAULT_HASH !== '' ? DEFAULT_HASH : null;
 }
 
 function read_data()

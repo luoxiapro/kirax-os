@@ -110,6 +110,11 @@ def build_dex():
         "卓工坊 runtime v0.2",  # 48
         "floatProbe",  # 49
         "(I)V",  # 50
+        "onBtnClick",  # 51
+        "按钮被点了一下",  # 52
+        "(I)Landroid/view/View;",  # 53
+        "findViewById",  # 54
+        "(Landroid/view/View;)V",  # 55 onBtnClick 原型
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -146,6 +151,8 @@ def build_dex():
         (s_index["(Ljava/lang/CharSequence;)V"], 3, [CHSEQ]),         # 10
         (s_index["(Landroid/view/View;)V"], 3, [VIEW]),               # 11
         (s_index["(I)V"], 3, [2]),                                    # 12 setContentView(int)
+        (s_index["(I)Landroid/view/View;"], VIEW, [2]),               # 13 findViewById(int)View
+        (s_index["(Landroid/view/View;)V"], 3, [VIEW]),               # 14 (View)V
     ]
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
@@ -160,6 +167,7 @@ def build_dex():
         (0, 0, s_index["instanceProbe"]),  # ()I
         (0, 0, s_index["classProbe"]),     # ()I
         (0, 0, s_index["floatProbe"]),     # ()I
+        (0, 14, s_index["onBtnClick"]),    # (View)V —— 布局里 android:onClick 指向它
     ]
     # 外部方法 id 从 Main 的方法个数之后开始，动态算，别再手写魔数
     FB = len(methods)
@@ -181,10 +189,12 @@ def build_dex():
         (LL, 9, s_index["<init>"]),       # LinearLayout.<init>(Context)V
         (LL, 11, s_index["addView"]),     # addView(View)V
         (ACT, 12, s_index["setContentView"]),  # Activity.setContentView(int)V（走资源表）
+        (VIEW, 13, s_index["findViewById"]),   # Activity.findViewById(int)View
     ]
     M_TV_INIT, M_SETTEXT, M_SETCV = FB + 6, FB + 7, FB + 8
     M_LL_INIT, M_ADDVIEW = FB + 9, FB + 10
     M_SETCV_INT = FB + 11
+    M_FINDVIEW = FB + 12
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -421,6 +431,20 @@ def build_dex():
         struct.pack("<H", i) for i in pick
     )
 
+    # onBtnClick(Landroid/view/View;)V：findViewById(标题) 后改文案，验证点击链路
+    # registers=5, ins=2 → this=v3, view=v4
+    btn_units = [
+        0x0014, 0x0002, 0x7F02,           # u0-2 const v0, 0x7f020002（标题 TextView 的 id）
+        0x206E, M_FINDVIEW, 0x0003,       # u3-5 invoke-virtual {v3(this), v0}, findViewById
+        0x010C,                           # u6 move-result-object v1
+        0x021A, s_index["按钮被点了一下"],  # u7-8 const-string v2, "..."
+        0x206E, M_SETTEXT, 0x0021,        # u9-11 invoke-virtual {v1, v2}, setText
+        0x000E,                           # u12 return-void
+    ]
+    code_btn = struct.pack("<HHHHII", 5, 2, 0, 0, 0, len(btn_units)) + b"".join(
+        struct.pack("<H", i) for i in btn_units
+    )
+
     w = Writer()
     w.raw(b"\x00" * 0x70)  # header 占位，最后回填
 
@@ -471,7 +495,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt, code_btn):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)
@@ -682,24 +706,33 @@ def spool_utf16(strings):
 
 
 def build_layout_axml():
-    """res/layout/main.xml：LinearLayout 竖排 + 两个 TextView（真实二进制 XML）"""
+    """res/layout/main.xml：LinearLayout 竖排 + 两个 TextView + 一个 Button（真实二进制 XML）"""
     strings = [
         "LinearLayout",          # 0
         "TextView",              # 1
-        "text",                  # 2
-        "KiraX 2027 桌面",       # 3
-        "卓工坊 runtime v0.3",   # 4
-        "orientation",           # 5
-        "vertical",              # 6
+        "Button",                # 2
+        "text",                  # 3
+        "id",                    # 4
+        "onClick",               # 5
+        "orientation",           # 6
+        "vertical",              # 7
+        "KiraX 2027 桌面",       # 8
+        "卓工坊 runtime v0.3",   # 9
+        "点我",                  # 10
+        "onBtnClick",            # 11
     ]
     pool = spool_utf16(strings)
     idx = {v: i for i, v in enumerate(strings)}
 
     def start(name, attrs):
         body = bytearray()
-        for aname, avalue in attrs:
-            body += struct.pack("<III", 0xFFFFFFFF, idx[aname], idx[avalue])
-            body += struct.pack("<HBBI", 8, 0, 0x03, idx[avalue])
+        for aname, kind, value in attrs:
+            if kind == "ref":
+                data_type, data = 0x01, value
+            else:
+                data_type, data = 0x03, idx[value]
+            body += struct.pack("<III", 0xFFFFFFFF, idx[aname], 0xFFFFFFFF)
+            body += struct.pack("<HBBI", 8, 0, data_type, data)
         size = 16 + 20 + len(body)
         head = struct.pack("<HHI", 0x0102, 16, size) + struct.pack("<II", 0, 0xFFFFFFFF)
         ext = struct.pack("<IIHHHHHH", 0xFFFFFFFF, idx[name], 20, 20, len(attrs), 0, 0, 0)
@@ -709,11 +742,16 @@ def build_layout_axml():
         return struct.pack("<HHIIIII", 0x0103, 16, 24, 0, 0xFFFFFFFF, 0xFFFFFFFF, idx[name])
 
     nodes = bytearray()
-    nodes += start("LinearLayout", [("orientation", "vertical")])
-    nodes += start("TextView", [("text", "KiraX 2027 桌面")])
+    nodes += start("LinearLayout", [("orientation", "str", "vertical")])
+    nodes += start("TextView", [("id", "ref", 0x7F020001), ("text", "str", "KiraX 2027 桌面")])
     nodes += end("TextView")
-    nodes += start("TextView", [("text", "卓工坊 runtime v0.3")])
+    nodes += start("TextView", [("id", "ref", 0x7F020002), ("text", "str", "卓工坊 runtime v0.3")])
     nodes += end("TextView")
+    nodes += start(
+        "Button",
+        [("id", "ref", 0x7F020003), ("text", "str", "点我"), ("onClick", "str", "onBtnClick")],
+    )
+    nodes += end("Button")
     nodes += end("LinearLayout")
 
     body = pool + bytes(nodes)

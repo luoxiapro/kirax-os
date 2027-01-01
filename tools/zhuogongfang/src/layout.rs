@@ -4,7 +4,7 @@
 //! 未知元素按容器处理，保证结构不丢。
 
 use crate::axml::{self, Node};
-use kirax_dex::interp::UiNode;
+use kirax_dex::interp::{UiNode, ViewSpec};
 
 const TEXT_WIDGETS: [&str; 5] = ["TextView", "Button", "EditText", "CheckBox", "RadioButton"];
 
@@ -23,7 +23,7 @@ fn short_name(raw: &str) -> String {
 }
 
 struct Frame {
-    name: String,
+    spec: ViewSpec,
     text: Option<String>,
     kids: Vec<UiNode>,
 }
@@ -42,17 +42,29 @@ pub fn load(xml: &[u8]) -> Result<Option<UiNode>, String> {
             Node::Start(e) => {
                 let name = short_name(&e.name);
                 let text = e.get("text").map(|v| v.as_str()).filter(|s| !s.is_empty());
-                stack.push(Frame { name, text, kids: Vec::new() });
+                // android:id 是资源引用（@0x7f02xxxx），android:onClick 是方法名
+                let id = match e.get("id") {
+                    Some(crate::axml::Value::Ref(r)) => *r,
+                    Some(crate::axml::Value::Int(i)) => *i as u32,
+                    Some(crate::axml::Value::Str(s)) => parse_ref(s).unwrap_or(0),
+                    _ => 0,
+                };
+                let onclick = e.get("onClick").map(|v| v.as_str()).filter(|s| !s.is_empty());
+                let mut spec = ViewSpec { class: name.clone(), id, onclick };
+                if spec.id == 0 {
+                    spec.id = 0;
+                }
+                stack.push(Frame { spec, text, kids: Vec::new() });
             }
             Node::End(_) => {
                 let Some(f) = stack.pop() else {
                     err = Some(String::from("XML 结束标签多于开始标签"));
                     return;
                 };
-                let node = if TEXT_WIDGETS.contains(&f.name.as_str()) || f.kids.is_empty() {
-                    UiNode::Text(f.name.clone(), f.text)
+                let node = if TEXT_WIDGETS.contains(&f.spec.class.as_str()) || f.kids.is_empty() {
+                    UiNode::Text(f.spec, f.text)
                 } else {
-                    UiNode::Container(f.name.clone(), f.kids)
+                    UiNode::Container(f.spec, f.kids)
                 };
                 match stack.last_mut() {
                     Some(parent) => parent.kids.push(node),
@@ -75,15 +87,31 @@ pub fn load(xml: &[u8]) -> Result<Option<UiNode>, String> {
 pub fn render(node: &UiNode, depth: usize, out: &mut Vec<String>) {
     let pad = "  ".repeat(depth);
     match node {
-        UiNode::Container(name, kids) => {
-            out.push(format!("{}{}", pad, name));
+        UiNode::Container(spec, kids) => {
+            out.push(format!("{}{}", pad, label(spec)));
             for k in kids {
                 render(k, depth + 1, out);
             }
         }
-        UiNode::Text(name, text) => match text {
-            Some(t) if !t.is_empty() => out.push(format!("{}{} \"{}\"", pad, name, t)),
-            _ => out.push(format!("{}{}", pad, name)),
+        UiNode::Text(spec, text) => match text {
+            Some(t) if !t.is_empty() => out.push(format!("{}{} \"{}\"", pad, label(spec), t)),
+            _ => out.push(format!("{}{}", pad, label(spec))),
         },
     }
+}
+
+fn parse_ref(s: &str) -> Option<u32> {
+    let t = s.trim().trim_start_matches("@0x").trim_start_matches("@");
+    u32::from_str_radix(t, 16).ok()
+}
+
+fn label(spec: &ViewSpec) -> String {
+    let mut out = spec.class.clone();
+    if spec.id != 0 {
+        out.push_str(&format!(" #0x{:08x}", spec.id));
+    }
+    if let Some(n) = &spec.onclick {
+        out.push_str(&format!(" onClick={}", n));
+    }
+    out
 }

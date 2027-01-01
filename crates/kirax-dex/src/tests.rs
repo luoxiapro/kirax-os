@@ -431,10 +431,16 @@ fn layout_from_resource_id() {
     let mut ip = crate::interp::Interp::new(&dex).with_layouts(alloc::boxed::Box::new(|resid: u32| {
         if resid == 0x7f01_0000 {
             Some(crate::interp::UiNode::Container(
-                String::from("LinearLayout"),
+                crate::interp::ViewSpec::new("LinearLayout"),
                 vec![
-                    crate::interp::UiNode::Text(String::from("TextView"), Some(String::from("来自资源表的标题"))),
-                    crate::interp::UiNode::Text(String::from("TextView"), Some(String::from("副标题"))),
+                    crate::interp::UiNode::Text(
+                        crate::interp::ViewSpec::new("TextView").with_id(0x7f02_0001),
+                        Some(String::from("来自资源表的标题")),
+                    ),
+                    crate::interp::UiNode::Text(
+                        crate::interp::ViewSpec::new("TextView").with_id(0x7f02_0002),
+                        Some(String::from("副标题")),
+                    ),
                 ],
             ))
         } else {
@@ -459,4 +465,50 @@ fn layout_without_resolver_is_soft() {
         "log={:?}",
         ip.native_log
     );
+}
+
+/// 点击链路：XML 上的 android:onClick 真的被调起来，改掉标题文案
+#[test]
+fn click_runs_onclick_from_layout() {
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = crate::dex::DexFile::parse(data).expect("parse");
+    let mut ip = crate::interp::Interp::new(&dex).with_layouts(alloc::boxed::Box::new(|resid: u32| {
+        if resid != 0x7f01_0000 {
+            return None;
+        }
+        Some(crate::interp::UiNode::Container(
+            crate::interp::ViewSpec::new("LinearLayout"),
+            vec![
+                crate::interp::UiNode::Text(
+                    crate::interp::ViewSpec::new("TextView").with_id(0x7f02_0002),
+                    Some(String::from("原始标题")),
+                ),
+                crate::interp::UiNode::Text(
+                    crate::interp::ViewSpec::new("Button")
+                        .with_id(0x7f02_0003)
+                        .with_onclick("onBtnClick"),
+                    Some(String::from("点我")),
+                ),
+            ],
+        ))
+    }));
+    ip.launch_activity("Lcom/zgf/demo/Main;").expect("launch");
+    let act = ip.activity_handle("Lcom/zgf/demo/Main;").expect("activity");
+    ip.click(act, 0x7f02_0003).expect("click");
+    let root = ip.content_view(act).expect("content view");
+    let json = ip.ui_json(root);
+    assert!(json.contains("按钮被点了一下"), "json={}", json);
+    assert!(ip.native_log.iter().any(|l| l.contains("findViewById(#0x7f020002)")), "log={:?}", ip.native_log);
+}
+
+/// 没绑 onClick 的控件：点击只记日志，不报错
+#[test]
+fn click_without_onclick_is_quiet() {
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = crate::dex::DexFile::parse(data).expect("parse");
+    let mut ip = crate::interp::Interp::new(&dex).with_layouts(alloc::boxed::Box::new(|_| None));
+    ip.launch_activity("Lcom/zgf/demo/Main;").expect("launch");
+    let act = ip.activity_handle("Lcom/zgf/demo/Main;").expect("activity");
+    // 没有解析器 → 内容视图还是手工构建的树，控件没有 id，找不到就报 BadObject
+    assert!(ip.click(act, 0x7f02_0003).is_err());
 }

@@ -73,13 +73,42 @@ enum Step {
     Ret(u64),
 }
 
+/// 宿主侧视图规格：类名（simple）、资源 id、XML 上的 android:onClick 方法名。
+#[derive(Debug, Clone, Default)]
+pub struct ViewSpec {
+    pub class: String,
+    pub id: u32,
+    pub onclick: Option<String>,
+}
+
+impl ViewSpec {
+    pub fn new(class: &str) -> Self {
+        ViewSpec { class: String::from(class), id: 0, onclick: None }
+    }
+    pub fn with_id(mut self, id: u32) -> Self {
+        self.id = id;
+        self
+    }
+    pub fn with_onclick(mut self, name: &str) -> Self {
+        self.onclick = Some(String::from(name));
+        self
+    }
+}
+
 /// 宿主侧布局树节点：resources.arsc + AXML 解析后交给解释器实例化的视图。
 #[derive(Debug, Clone)]
 pub enum UiNode {
-    /// Android 容器控件（simple name，例如 "LinearLayout"），带子节点
-    Container(String, Vec<UiNode>),
-    /// Android 文本控件（simple name + 初始文本）
-    Text(String, Option<String>),
+    /// Android 容器控件（例如 LinearLayout），带子节点
+    Container(ViewSpec, Vec<UiNode>),
+    /// Android 文本控件（spec + 初始文本）
+    Text(ViewSpec, Option<String>),
+}
+
+/// 视图的运行时元数据：资源 id 与 XML 上绑定的点击方法名
+#[derive(Debug, Clone, Default)]
+pub struct ViewMeta {
+    pub id: u32,
+    pub onclick: Option<String>,
 }
 
 pub struct Interp<'a> {
@@ -98,6 +127,8 @@ pub struct Interp<'a> {
     pub native_log: Vec<String>,
     /// setContentView(int) 的资源解析器：resid → 布局树（由宿主提供）
     layouts: Option<alloc::boxed::Box<dyn Fn(u32) -> Option<UiNode>>>,
+    /// 视图句柄 → (资源 id, 点击方法名)
+    views: BTreeMap<u32, ViewMeta>,
 }
 
 impl<'a> Interp<'a> {
@@ -113,6 +144,7 @@ impl<'a> Interp<'a> {
             pending_ex: None,
             native_log: Vec::new(),
             layouts: None,
+            views: BTreeMap::new(),
         }
     }
 
@@ -124,9 +156,10 @@ impl<'a> Interp<'a> {
 
     fn build_ui(&mut self, node: &UiNode) -> u32 {
         match node {
-            UiNode::Container(name, kids) => {
-                let cls = alloc::format!("Landroid/widget/{};", name);
+            UiNode::Container(spec, kids) => {
+                let cls = alloc::format!("Landroid/widget/{};", spec.class);
                 let h = self.alloc_obj(cls);
+                self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone() });
                 let mut handles = Vec::with_capacity(kids.len());
                 for k in kids {
                     handles.push(self.build_ui(k));
@@ -136,9 +169,10 @@ impl<'a> Interp<'a> {
                 }
                 h
             }
-            UiNode::Text(name, text) => {
-                let cls = alloc::format!("Landroid/widget/{};", name);
+            UiNode::Text(spec, text) => {
+                let cls = alloc::format!("Landroid/widget/{};", spec.class);
                 let h = self.alloc_obj(cls);
+                self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone() });
                 if let Some(t) = text {
                     if let Some(o) = self.objects.get_mut(h as usize - 1) {
                         o.text = Some(t.clone());
@@ -147,6 +181,56 @@ impl<'a> Interp<'a> {
                 h
             }
         }
+    }
+
+    /// 按资源 id 在视图树里找控件（等价 Activity.findViewById）
+    pub fn find_view(&self, root: u32, id: u32) -> Option<u32> {
+        if root == 0 {
+            return None;
+        }
+        if self.views.get(&root).map(|m| m.id == id).unwrap_or(false) {
+            return Some(root);
+        }
+        let o = self.objects.get(root as usize - 1)?;
+        for c in &o.children {
+            if let Some(h) = self.find_view(*c, id) {
+                return Some(h);
+            }
+        }
+        None
+    }
+
+    /// Activity 里带 content view 的那个对象句柄
+    pub fn activity_handle(&self, class: &str) -> Option<u32> {
+        self.objects
+            .iter()
+            .enumerate()
+            .find(|(_, o)| o.class == class && o.fields.contains_key(&u32::MAX))
+            .map(|(i, _)| i as u32 + 1)
+    }
+
+    /// 模拟一次点击：找到控件，若 XML 上写了 android:onClick 就真的调用该方法
+    pub fn click(&mut self, activity: u32, view_id: u32) -> R<Option<u32>> {
+        let root = self.content_view(activity).ok_or(InterpErr::BadObject)?;
+        let v = self.find_view(root, view_id).ok_or(InterpErr::BadObject)?;
+        let onclick = match self.views.get(&v).and_then(|m| m.onclick.clone()) {
+            Some(n) => n,
+            None => {
+                self.native_log.push(alloc::format!("click(#{:#010x}): 没有绑定点击方法", view_id));
+                return Ok(None);
+            }
+        };
+        let cls = self.objects.get(activity as usize - 1).ok_or(InterpErr::BadObject)?.class.clone();
+        let mid = self
+            .dex
+            .methods
+            .iter()
+            .find(|m| m.class == cls && m.name == onclick && m.shorty == "(Landroid/view/View;)V")
+            .map(|m| m.idx)
+            .ok_or(InterpErr::NoSuchMethod)?;
+        self.native_log.push(alloc::format!("click(#{:#010x}) -> {}(View) view#{}", view_id, onclick, v));
+        self.invoke_instance(mid, activity, &[v], false)?;
+        Ok(Some(v))
     }
 
     /// 入口：按 类描述符或短名/方法名/原型 调用静态方法。proto 如 "(I)I"。
@@ -1192,6 +1276,22 @@ impl<'a> Interp<'a> {
                     o.children.push(child);
                 }
                 Ok(0)
+            }
+            "Landroid/view/View;->findViewById(I)Landroid/view/View;"
+            | "Landroid/app/Activity;->findViewById(I)Landroid/view/View;" => {
+                let id = arg(0)? as u32;
+                let root = self.content_view(this).unwrap_or(this);
+                let found = self.find_view(root, id);
+                match found {
+                    Some(h) => {
+                        self.native_log.push(alloc::format!("findViewById(#{:#010x}) -> view#{}", id, h));
+                        Ok(h as u64)
+                    }
+                    None => {
+                        self.native_log.push(alloc::format!("findViewById(#{:#010x}) -> null", id));
+                        Ok(0)
+                    }
+                }
             }
             "Landroid/app/Activity;->setContentView(I)V" => {
                 let resid = arg(0)? as u32;

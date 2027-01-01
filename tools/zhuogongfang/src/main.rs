@@ -17,8 +17,19 @@ fn usage() {
     println!("  zgf run <app.apk> [--list]            列出可执行方法");
     println!("  zgf run <app.apk> --class C --method M [--proto (I)I] [--args 1,2]");
     println!("  zgf launch <app.apk> --activity C      走 onCreate / onResume 生命周期");
+    println!("  zgf click <app.apk> --activity C --id 0x7f020003");
+    println!("                                         按资源 id 点控件，执行 XML 上的 onClick");
     println!("                                         在解释器里真正执行该方法");
     println!("  zgf --version");
+}
+
+fn parse_num(s: &str) -> u32 {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).unwrap_or(0)
+    } else {
+        t.parse().unwrap_or(0)
+    }
 }
 
 fn main() {
@@ -141,6 +152,49 @@ fn main() {
             }
             match zhuogongfang::run::ui(apk, if activity.is_empty() { "com.zgf.demo.Main" } else { &activity }) {
                 Ok(json) => println!("{}", json),
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "click" => {
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            let mut activity = String::new();
+            let mut id: u32 = 0;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--activity" => {
+                        activity = args.get(i + 1).cloned().unwrap_or_default();
+                        i += 2;
+                    }
+                    "--id" => {
+                        id = parse_num(args.get(i + 1).map(|s| s.as_str()).unwrap_or(""));
+                        i += 2;
+                    }
+                    other => {
+                        if activity.is_empty() {
+                            activity = other.to_string();
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            if id == 0 {
+                eprintln!("缺少控件 id（--id 0x7f020003）");
+                std::process::exit(2);
+            }
+            match run::click(apk, &activity, id) {
+                Ok((json, log)) => {
+                    for l in log.iter().filter(|l| l.contains("findViewById") || l.contains("setText") || l.contains("click")) {
+                        println!("  [native] {}", l);
+                    }
+                    println!("{}", json);
+                }
                 Err(e) => {
                     eprintln!("{}", e);
                     std::process::exit(1);

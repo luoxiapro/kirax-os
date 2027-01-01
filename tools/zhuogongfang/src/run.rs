@@ -255,3 +255,21 @@ pub fn pick_autorun(apk: &str) -> Result<Option<MethodRow>, String> {
         .into_iter()
         .find(|m| m.is_static && m.has_code && m.proto.starts_with("()") && m.name != "<clinit>"))
 }
+
+/// 模拟点击：先跑 onCreate 拿到内容视图，再按资源 id 找控件并执行 XML 上绑定的 onClick
+pub fn click(apk: &str, activity: &str, id: u32) -> Result<(String, Vec<String>), String> {
+    let (zip, bytes) = open_apk(apk)?;
+    let resolver = layout_resolver(zip);
+    let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    let cls = norm_class(activity);
+    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
+    ip.launch_activity(&cls)
+        .map_err(|e| format!("启动失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
+    let act = ip
+        .activity_handle(&cls)
+        .ok_or_else(|| String::from("没找到带内容视图的 Activity 实例"))?;
+    ip.click(act, id)
+        .map_err(|e| format!("点击失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
+    let root = ip.content_view(act).ok_or_else(|| String::from("Activity 没有内容视图"))?;
+    Ok((ip.ui_json(root), ip.native_log.iter().cloned().collect()))
+}
