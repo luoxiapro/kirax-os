@@ -6,7 +6,7 @@
     "summary": "KiraX OS 是一套从内核、设备驱动、图形输出到 DEX 运行时全部自研的操作系统。它不基于 Linux，不套壳 Android，也不复用任何现成运行时：启动路径、内存管理、中断处理与字节码执行器均由本项目独立实现。",
     "version": "1.0.4",
     "build": "2027-01-01",
-    "commit": "PENDING",
+    "commit": "59f8c68",
     "repository": "https://github.com/luoxiapro/kirax-os",
     "license_note": "本项目不含 Android 源码、不含 Linux 内核代码，运行 APK 依赖自研解释器而非 AOSP 运行时。"
   },
@@ -78,7 +78,7 @@
     {
       "version": "1.0.4",
       "date": "2027-01-01",
-      "commit": "PENDING",
+      "commit": "59f8c68",
       "title": "匿名内部类监听器回调打通",
       "items": [
         "修复 class_data 中 virtual 方法索引增量：从 0 起算而非相对 direct 列表末尾，Main$1.onClick 终于拿到真实字节码",
