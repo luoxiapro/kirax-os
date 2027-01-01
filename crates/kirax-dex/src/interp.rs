@@ -1163,6 +1163,9 @@ impl<'a> Interp<'a> {
     }
 
     fn append_text(&mut self, h: u32, t: &str) -> R<()> {
+        if h == 0 {
+            return Err(InterpErr::BadObject);
+        }
         let o = self.objects.get_mut(h as usize - 1).ok_or(InterpErr::BadObject)?;
         let buf = o.text.get_or_insert_with(String::new);
         buf.push_str(t);

@@ -92,6 +92,8 @@ def build_dex():
         "()V",  # 30
         "filledProbe",  # 31
         "fillProbe",  # 32
+        "instanceProbe",  # 33
+        "classProbe",  # 34
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -128,6 +130,8 @@ def build_dex():
         (0, 2, s_index["onCreate"]),
         (0, 0, s_index["filledProbe"]),   # ()I
         (0, 0, s_index["fillProbe"]),     # ()I
+        (0, 0, s_index["instanceProbe"]),  # ()I
+        (0, 0, s_index["classProbe"]),     # ()I
     ]
     # 外部类的方法只进 method_ids（供 invoke 解析），不进 Main 的 class_data
     foreign = [
@@ -246,7 +250,7 @@ def build_dex():
     #   int n = sb.toString().length();
     # method_ids：Main 的 7 个占 0..6，外部方法从 7 起
     # Main 的方法占 0..8（9 个），外部方法从 9 起
-    M_INIT, M_APPEND_I, M_APPEND_S, M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = 9, 10, 11, 12, 13, 14
+    M_INIT, M_APPEND_I, M_APPEND_S, M_SB_TOSTRING, M_STR_LEN, M_INT_TOSTR = 11, 12, 13, 14, 15, 16
     oncreate = [
         0x0022, SB,                       # u0-1 new-instance v0, StringBuilder
         0x1070, M_INIT, 0x0000,           # u2-4 invoke-direct {v0}, <init>()V
@@ -317,6 +321,29 @@ def build_dex():
         struct.pack("<H", i) for i in fill_units
     )
 
+    # instanceProbe：new-instance Object 后判 instanceof Object -> 1
+    inst_units = [
+        0x0022, 1,     # u0-1 new-instance v0, Ljava/lang/Object;（A 在 byte1）
+        0x1020, 1,     # u2-3 instance-of v1, v0, Ljava/lang/Object;（A=1,B=0）
+        0x010F,        # u4   return v1
+    ]
+    code_inst = struct.pack("<HHHHII", 2, 0, 0, 0, 0, len(inst_units)) + b"".join(
+        struct.pack("<H", i) for i in inst_units
+    )
+
+    # classProbe：const-class String 后判非空 -> 1
+    class_units = [
+        0x001C, 7,     # u0-1 const-class v0, Ljava/lang/String;
+        0x1012,        # u2   const/4 v1, 0
+        0x0038, 0x0004,  # u3-4 if-eqz v0, +4 units -> u7
+        0x1112,        # u5   const/4 v1, 1
+        0x010F,        # u6   return v1
+        0x010F,        # u7   return v1
+    ]
+    code_class = struct.pack("<HHHHII", 2, 0, 0, 0, 0, len(class_units)) + b"".join(
+        struct.pack("<H", i) for i in class_units
+    )
+
     code_pick = struct.pack("<HHHHII", 4, 1, 0, 0, 0, len(pick)) + b"".join(
         struct.pack("<H", i) for i in pick
     )
@@ -371,7 +398,7 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)
