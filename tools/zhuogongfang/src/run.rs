@@ -157,8 +157,25 @@ pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
 pub fn open_apk(apk: &str) -> Result<(Zip, Vec<u8>), String> {
     let data = std::fs::read(apk).map_err(|e| format!("读不了 {}: {}", apk, e))?;
     let zip = Zip::parse(data)?;
-    let dex = zip.read_name("classes.dex")?;
+    // 主 dex 取序号最小的那个，而不是死认 classes.dex
+    let first = zip
+        .dex_entries()
+        .first()
+        .map(|e| e.name.clone())
+        .ok_or_else(|| String::from("包里没有 classes*.dex"))?;
+    let dex = zip.read_name(&first)?;
     Ok((zip, dex))
+}
+
+/// 读出全部 dex（classes.dex / classes2.dex / …），返回 (名字, 字节)
+pub fn dex_set(zip: &Zip) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    let entries: Vec<String> = zip.dex_entries().iter().map(|e| e.name.clone()).collect();
+    for n in entries {
+        let b = zip.read_name(&n)?;
+        out.push((n, b));
+    }
+    Ok(out)
 }
 
 /// 资源 id → 布局树：查 resources.arsc，取出 res/layout/*.xml 再解析

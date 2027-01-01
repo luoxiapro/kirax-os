@@ -82,6 +82,22 @@ impl Zip {
         Ok(Zip { entries, data })
     }
 
+    /// 多 dex 的成员：classes.dex、classes2.dex、classes3.dex……按序号升序
+    pub fn dex_entries(&self) -> Vec<&Entry> {
+        let mut v: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                e.name == "classes.dex"
+                    || (e.name.starts_with("classes")
+                        && e.name.ends_with(".dex")
+                        && e.name[7..e.name.len() - 4].chars().all(|c| c.is_ascii_digit()))
+            })
+            .collect();
+        v.sort_by_key(|e| dex_ordinal(&e.name));
+        v
+    }
+
     pub fn find(&self, name: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.name == name)
     }
@@ -132,4 +148,18 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 #[test]
 fn crc32_matches_known_value() {
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+}
+
+/// classes.dex → 1、classes2.dex → 2……非法名字返回 u32::MAX
+pub fn dex_ordinal(name: &str) -> u32 {
+    if name == "classes.dex" {
+        return 1;
+    }
+    if name.starts_with("classes") && name.ends_with(".dex") {
+        let mid = &name[7..name.len() - 4];
+        if !mid.is_empty() && mid.chars().all(|c| c.is_ascii_digit()) {
+            return mid.parse().unwrap_or(u32::MAX);
+        }
+    }
+    u32::MAX
 }

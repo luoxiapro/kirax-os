@@ -61,6 +61,46 @@ fn main() {
                 }
             }
         }
+        "dex" => {
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            match run::open_apk(apk) {
+                Ok((zip, _primary)) => match run::dex_set(&zip) {
+                    Ok(set) => {
+                        println!("dex 共 {} 个", set.len());
+                        for (name, bytes) in &set {
+                            match kirax_dex::dex::DexFile::parse(bytes) {
+                                Ok(d) => {
+                                    let with_code = d.methods.iter().filter(|m| m.code_off >= 0).count();
+                                    println!(
+                                        "  {}  {:>8} 字节  类 {}  方法 {}（有字节码 {}）",
+                                        name,
+                                        bytes.len(),
+                                        d.class_count,
+                                        d.methods.len(),
+                                        with_code
+                                    );
+                                }
+                                Err(e) => println!("  {}  {:?}", name, e),
+                            }
+                        }
+                        if set.len() > 1 {
+                            println!("  注：运行时目前加载第一个 dex 执行，跨 dex 调用尚未接通");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("读取 dex 失败: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("解析失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
         "convert" => {
             let Some(apk) = args.get(1) else {
                 eprintln!("缺少 APK 路径");

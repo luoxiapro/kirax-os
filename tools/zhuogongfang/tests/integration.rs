@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use zhuogongfang::package;
 use zhuogongfang::report::ApkReport;
+use zhuogongfang::run;
 
 fn sample_apk() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -79,4 +80,23 @@ fn blockers_mention_missing_runtime() {
     let (rep, _icon, _raw) = ApkReport::load(sample_apk().to_str().unwrap()).unwrap();
     let b = rep.blockers();
     assert!(b.iter().any(|x| x.contains("运行时")), "阻碍项应如实说明运行时未实现: {:?}", b);
+}
+
+#[test]
+fn multi_dex_enumerated_in_order() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let (zip, _primary) = run::open_apk(dir.join("two-dex.apk").to_str().unwrap()).unwrap();
+    let set = run::dex_set(&zip).unwrap();
+    let names: Vec<&str> = set.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["classes.dex", "classes2.dex"]);
+    assert_eq!(set.len(), 2);
+}
+
+#[test]
+fn primary_dex_is_lowest_ordinal() {
+    use zhuogongfang::zip::dex_ordinal;
+    assert_eq!(dex_ordinal("classes.dex"), 1);
+    assert_eq!(dex_ordinal("classes2.dex"), 2);
+    assert_eq!(dex_ordinal("classes10.dex"), 10);
+    assert_eq!(dex_ordinal("classesX.dex"), u32::MAX);
 }
