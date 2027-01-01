@@ -6,7 +6,7 @@
     "summary": "KiraX OS 是一套从内核、设备驱动、图形输出到 DEX 运行时全部自研的操作系统。它不基于 Linux，不套壳 Android，也不复用任何现成运行时：启动路径、内存管理、中断处理与字节码执行器均由本项目独立实现。",
     "version": "1.0.2",
     "build": "2027-01-01",
-    "commit": "a198122",
+    "commit": "81a0ade",
     "repository": "https://github.com/luoxiapro/kirax-os",
     "license_note": "本项目不含 Android 源码、不含 Linux 内核代码，运行 APK 依赖自研解释器而非 AOSP 运行时。"
   },
@@ -78,7 +78,7 @@
     {
       "date": "2027-01-01",
       "version": "1.0.2",
-      "commit": "a198122",
+      "commit": "81a0ade",
       "title": "点击链路与 findViewById",
       "body": "布局里的 android:id 与 android:onClick 进入视图元数据；Activity.findViewById 与 View.findViewById 落地；新增 zgf click 子命令，模拟点击真的调用 APK 里的 onClick 方法并改掉界面文案。测试 17 个。"
     },
