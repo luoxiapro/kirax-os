@@ -3,6 +3,7 @@
 //! 布局遵循 DEX 规范：header(0x70) → 各 *_ids 表 → string_data → type_list →
 //! class_data → code_item。全部小端。
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -420,4 +421,42 @@ fn ui_tree_from_oncreate() {
     assert!(json.contains("TextView"), "json={}", json);
     assert!(json.contains("KiraX 2027"), "json={}", json);
     assert!(json.contains("\u{5353}\u{5de5}\u{574a}") || json.contains("卓工坊"), "json={}", json);
+}
+
+/// setContentView(R.layout.x) 走宿主资源解析器：resid 命中即用真实布局树替换内容视图
+#[test]
+fn layout_from_resource_id() {
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = crate::dex::DexFile::parse(data).expect("parse");
+    let mut ip = crate::interp::Interp::new(&dex).with_layouts(alloc::boxed::Box::new(|resid: u32| {
+        if resid == 0x7f01_0000 {
+            Some(crate::interp::UiNode::Container(
+                String::from("LinearLayout"),
+                vec![
+                    crate::interp::UiNode::Text(String::from("TextView"), Some(String::from("来自资源表的标题"))),
+                    crate::interp::UiNode::Text(String::from("TextView"), Some(String::from("副标题"))),
+                ],
+            ))
+        } else {
+            None
+        }
+    }));
+    let json = ip.launch_ui_json("Lcom/zgf/demo/Main;").expect("ui");
+    assert!(json.contains("来自资源表的标题"), "json={}", json);
+    assert!(!json.contains("KiraX 2027"), "XML 布局应替换掉手工视图，json={}", json);
+}
+
+/// 没有解析器时必须优雅降级（日志记录，不 panic），保留先前 setContentView(View) 的结果
+#[test]
+fn layout_without_resolver_is_soft() {
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = crate::dex::DexFile::parse(data).expect("parse");
+    let mut ip = crate::interp::Interp::new(&dex);
+    let json = ip.launch_ui_json("Lcom/zgf/demo/Main;").expect("ui");
+    assert!(json.contains("KiraX 2027"), "json={}", json);
+    assert!(
+        ip.native_log.iter().any(|l| l.contains("无布局解析器")),
+        "log={:?}",
+        ip.native_log
+    );
 }

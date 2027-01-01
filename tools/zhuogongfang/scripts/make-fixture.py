@@ -109,6 +109,7 @@ def build_dex():
         "addView",  # 47
         "卓工坊 runtime v0.2",  # 48
         "floatProbe",  # 49
+        "(I)V",  # 50
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -144,6 +145,7 @@ def build_dex():
         (s_index["(Landroid/content/Context;)V"], 3, [CTX]),          # 9
         (s_index["(Ljava/lang/CharSequence;)V"], 3, [CHSEQ]),         # 10
         (s_index["(Landroid/view/View;)V"], 3, [VIEW]),               # 11
+        (s_index["(I)V"], 3, [2]),                                    # 12 setContentView(int)
     ]
     methods = [
         (0, 0, s_index["answer"]),  # class_idx, proto_idx, name_idx
@@ -178,9 +180,11 @@ def build_dex():
         (ACT, 11, s_index["setContentView"]),  # Activity.setContentView(View)V
         (LL, 9, s_index["<init>"]),       # LinearLayout.<init>(Context)V
         (LL, 11, s_index["addView"]),     # addView(View)V
+        (ACT, 12, s_index["setContentView"]),  # Activity.setContentView(int)V（走资源表）
     ]
     M_TV_INIT, M_SETTEXT, M_SETCV = FB + 6, FB + 7, FB + 8
     M_LL_INIT, M_ADDVIEW = FB + 9, FB + 10
+    M_SETCV_INT = FB + 11
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -316,8 +320,10 @@ def build_dex():
         0x041A, s_index["卓工坊 runtime v0.2"],  # const-string v4, "..."
         0x206E, M_SETTEXT, 0x0043,        # invoke-virtual {v3, v4}, setText
         0x206E, M_ADDVIEW, 0x0030,        # invoke-virtual {v0, v3}, addView
-        0x206E, M_SETCV, 0x0006,          # invoke-virtual {v6(this), v0}, setContentView
-        0x000E,                           # u43 return-void
+        0x206E, M_SETCV, 0x0006,          # invoke-virtual {v6(this), v0}, setContentView(View)
+        0x0015, 0x7F01,                   # const/high16 v0, 0x7f010000（R.layout.main）
+        0x206E, M_SETCV_INT, 0x0006,      # invoke-virtual {v6, v0}, setContentView(int)
+        0x000E,                           # return-void
     ]
     # ins=2：this + savedInstanceState（receivers 也算入参）；registers=6 让 this 落在 v4
     code_oncreate = struct.pack("<HHHHII", 8, 2, 0, 0, 0, len(oncreate)) + b"".join(
@@ -629,6 +635,127 @@ def build_axml():
     return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
 
 
+def spool_utf8(strings):
+    """RES_STRING_POOL（UTF-8 编码），用来验证解析器的 UTF-8 分支"""
+    data = bytearray()
+    offsets = []
+    for s in strings:
+        offsets.append(len(data))
+        raw = s.encode("utf-8")
+        chars = len(s)
+        if chars > 0x7F:  # 长度高位写法
+            data += bytes([0x80 | (chars >> 8), chars & 0xFF])
+        else:
+            data += bytes([chars])
+        if len(raw) > 0x7F:
+            data += bytes([0x80 | (len(raw) >> 8), len(raw) & 0xFF])
+        else:
+            data += bytes([len(raw)])
+        data += raw + b"\x00"
+    body_start = 28 + 4 * len(strings)
+    total = body_start + len(data)
+    pad = (-total) % 4
+    pool = struct.pack(
+        "<HHIIIIII", 0x0001, 28, total + pad, len(strings), 0, 0x100, body_start, 0
+    )
+    for o in offsets:
+        pool += struct.pack("<I", o)
+    return pool + bytes(data) + b"\x00" * pad
+
+
+def spool_utf16(strings):
+    """RES_STRING_POOL（UTF-16 编码）"""
+    data = bytearray()
+    offsets = []
+    for s in strings:
+        offsets.append(len(data))
+        data += struct.pack("<H", len(s)) + s.encode("utf-16-le") + b"\x00\x00"
+    body_start = 28 + 4 * len(strings)
+    total = body_start + len(data)
+    pad = (-total) % 4
+    pool = struct.pack(
+        "<HHIIIIII", 0x0001, 28, total + pad, len(strings), 0, 0, body_start, 0
+    )
+    for o in offsets:
+        pool += struct.pack("<I", o)
+    return pool + bytes(data) + b"\x00" * pad
+
+
+def build_layout_axml():
+    """res/layout/main.xml：LinearLayout 竖排 + 两个 TextView（真实二进制 XML）"""
+    strings = [
+        "LinearLayout",          # 0
+        "TextView",              # 1
+        "text",                  # 2
+        "KiraX 2027 桌面",       # 3
+        "卓工坊 runtime v0.3",   # 4
+        "orientation",           # 5
+        "vertical",              # 6
+    ]
+    pool = spool_utf16(strings)
+    idx = {v: i for i, v in enumerate(strings)}
+
+    def start(name, attrs):
+        body = bytearray()
+        for aname, avalue in attrs:
+            body += struct.pack("<III", 0xFFFFFFFF, idx[aname], idx[avalue])
+            body += struct.pack("<HBBI", 8, 0, 0x03, idx[avalue])
+        size = 16 + 20 + len(body)
+        head = struct.pack("<HHI", 0x0102, 16, size) + struct.pack("<II", 0, 0xFFFFFFFF)
+        ext = struct.pack("<IIHHHHHH", 0xFFFFFFFF, idx[name], 20, 20, len(attrs), 0, 0, 0)
+        return head + ext + bytes(body)
+
+    def end(name):
+        return struct.pack("<HHIIIII", 0x0103, 16, 24, 0, 0xFFFFFFFF, 0xFFFFFFFF, idx[name])
+
+    nodes = bytearray()
+    nodes += start("LinearLayout", [("orientation", "vertical")])
+    nodes += start("TextView", [("text", "KiraX 2027 桌面")])
+    nodes += end("TextView")
+    nodes += start("TextView", [("text", "卓工坊 runtime v0.3")])
+    nodes += end("TextView")
+    nodes += end("LinearLayout")
+
+    body = pool + bytes(nodes)
+    return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
+
+
+def build_arsc():
+    """resources.arsc：一个包（0x7f）、一个 layout 条目指向 res/layout/main.xml"""
+    PKG_ID = 0x7F
+    global_pool = spool_utf8(["res/layout/main.xml"])
+    type_pool = spool_utf8(["layout"])
+    key_pool = spool_utf8(["main"])
+
+    # typeSpec：id=1，entryCount=1，flags[0]=0
+    spec = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 1, 0, 0, 1) + struct.pack("<I", 0)
+
+    # type：默认配置（configSize=64 全零）
+    config = struct.pack("<I", 64) + b"\x00" * 60
+    hsize = 20 + len(config)
+    entry_count = 1
+    entries_start = hsize + 4 * entry_count
+    entry = struct.pack("<HHI", 8, 0, 0) + struct.pack("<HBBI", 8, 0, 0x03, 0)
+    type_size = entries_start + len(entry)
+    type_chunk = struct.pack(
+        "<HHIBBHI", 0x0201, hsize, type_size, 1, 0, 0, entry_count
+    )
+    # 注意：上面这块头只有 16 字节，entriesStart 与 config 需要按真实顺序排
+    type_chunk = struct.pack("<HHIBBHII", 0x0201, hsize, type_size, 1, 0, 0, entry_count, entries_start)
+    type_chunk += config + struct.pack("<I", 0) + entry
+
+    pkg_body = type_pool + key_pool + spec + type_chunk
+    pkg_hsize = 288
+    pkg_size = pkg_hsize + len(pkg_body)
+    pkg = struct.pack("<HHII", 0x0200, pkg_hsize, pkg_size, PKG_ID)
+    pkg += "com.zgf.demo".encode("utf-16-le").ljust(256, b"\x00")
+    pkg += struct.pack("<IIIII", 288, 1, 288 + len(type_pool), 1, 0)
+    pkg += pkg_body
+
+    body = global_pool + pkg
+    return struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
+
+
 def main():
     dex, m_idx, s = build_dex()
     axml = build_axml()
@@ -636,6 +763,8 @@ def main():
     with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("AndroidManifest.xml", axml)
         z.writestr("classes.dex", dex)
+        z.writestr("res/layout/main.xml", build_layout_axml())
+        z.writestr("resources.arsc", build_arsc())
     print("wrote", os.path.abspath(OUT), os.path.getsize(OUT), "bytes")
     print("methods:", {k: v for k, v in m_idx.items()})
 

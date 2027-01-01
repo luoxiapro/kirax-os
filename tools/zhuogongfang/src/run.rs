@@ -2,7 +2,7 @@
 
 use crate::zip::Zip;
 use kirax_dex::dex::DexFile;
-use kirax_dex::interp::Interp;
+use kirax_dex::interp::{Interp, UiNode};
 
 /// 从 APK 里取出 classes.dex（Deflate 由 zip 模块负责）
 pub fn load_dex_bytes(apk: &str) -> Result<Vec<u8>, String> {
@@ -133,7 +133,8 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
 /// 没指定方法时，找一个「静态、无参、有字节码」的方法直接跑（演示用）
 /// 启动 Activity：造实例 -> onCreate(Bundle=null) -> onResume()V（若存在）
 pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
-    let bytes = load_dex_bytes(apk)?;
+    let (zip, bytes) = open_apk(apk)?;
+    let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
     let cls = norm_class(activity);
     if std::env::var("ZGF_DEBUG").is_ok() {
@@ -141,7 +142,7 @@ pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
             println!("DBG idx={} {}", m.idx, m.signature());
         }
     }
-    let mut ip = Interp::new(&d);
+    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
     match ip.launch_activity(&cls) {
         Ok(v) => Ok(v),
         Err(e) => {
@@ -152,13 +153,100 @@ pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
 }
 
 /// 跑 Activity 生命周期，输出 content view 的 JSON 树
+/// 打开 APK，返回 (zip, dex 字节)。resources.arsc 在需要时再取。
+pub fn open_apk(apk: &str) -> Result<(Zip, Vec<u8>), String> {
+    let data = std::fs::read(apk).map_err(|e| format!("读不了 {}: {}", apk, e))?;
+    let zip = Zip::parse(data)?;
+    let dex = zip.read_name("classes.dex")?;
+    Ok((zip, dex))
+}
+
+/// 资源 id → 布局树：查 resources.arsc，取出 res/layout/*.xml 再解析
+pub fn layout_resolver(
+    zip: Zip,
+) -> impl Fn(u32) -> Option<UiNode> {
+    let table = zip
+        .read_name("resources.arsc")
+        .ok()
+        .and_then(|b| crate::arsc::parse(&b).ok())
+        .unwrap_or_default();
+    let dbg = std::env::var("ZGF_DEBUG").is_ok();
+    if dbg {
+        eprintln!("[arsc] 条目 {} 个", table.len());
+        let mut keys: Vec<u32> = table.keys().copied().collect();
+        keys.sort();
+        for k in keys {
+            let e = &table[&k];
+            eprintln!("[arsc] #{:#010x} {}/{} = {:?}", k, e.type_name, e.key, e.value);
+        }
+    }
+    move |resid: u32| -> Option<UiNode> {
+        let e = match table.get(&resid) {
+            Some(e) => e,
+            None => {
+                if dbg {
+                    eprintln!("[arsc] 查不到 #{:#010x}", resid);
+                }
+                return None;
+            }
+        };
+        let path = match e.file_path() {
+            Some(p) => p.to_string(),
+            None => {
+                if dbg {
+                    eprintln!("[arsc] #{:#010x} 不是文件型值：{:?}", resid, e.value);
+                }
+                return None;
+            }
+        };
+        let bytes = match zip.read_name(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                if dbg {
+                    eprintln!("[arsc] 读不到 {}: {}", path, err);
+                }
+                return None;
+            }
+        };
+        match crate::layout::load(&bytes) {
+            Ok(n) => {
+                if dbg {
+                    eprintln!("[arsc] inflate {} -> {}", path, if n.is_some() { "ok" } else { "空" });
+                }
+                n
+            }
+            Err(err) => {
+                if dbg {
+                    eprintln!("[arsc] 解析 {} 失败: {}", path, err);
+                }
+                None
+            }
+        }
+    }
+}
+
 pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
-    let bytes = load_dex_bytes(apk)?;
+    let (zip, bytes) = open_apk(apk)?;
+    let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d);
+    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
     ip.launch_ui_json(&cls)
         .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))
+}
+
+/// 与 ui 相同，但把资源解析日志和视图树一起给出（诊断用）
+pub fn ui_trace(apk: &str, activity: &str) -> Result<(String, Vec<String>), String> {
+    let (zip, bytes) = open_apk(apk)?;
+    let resolver = layout_resolver(zip);
+    let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    let cls = norm_class(activity);
+    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
+    let json = ip
+        .launch_ui_json(&cls)
+        .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
+    let log = ip.native_log.iter().cloned().collect();
+    Ok((json, log))
 }
 
 pub fn pick_autorun(apk: &str) -> Result<Option<MethodRow>, String> {

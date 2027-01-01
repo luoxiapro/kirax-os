@@ -73,6 +73,15 @@ enum Step {
     Ret(u64),
 }
 
+/// 宿主侧布局树节点：resources.arsc + AXML 解析后交给解释器实例化的视图。
+#[derive(Debug, Clone)]
+pub enum UiNode {
+    /// Android 容器控件（simple name，例如 "LinearLayout"），带子节点
+    Container(String, Vec<UiNode>),
+    /// Android 文本控件（simple name + 初始文本）
+    Text(String, Option<String>),
+}
+
 pub struct Interp<'a> {
     dex: &'a DexFile<'a>,
     frames: Vec<Frame>,
@@ -87,6 +96,8 @@ pub struct Interp<'a> {
     pending_ex: Option<u32>,
     /// native/桩调用日志（诊断用，例如 "StringBuilder.toString() = KiraX 42"）
     pub native_log: Vec<String>,
+    /// setContentView(int) 的资源解析器：resid → 布局树（由宿主提供）
+    layouts: Option<alloc::boxed::Box<dyn Fn(u32) -> Option<UiNode>>>,
 }
 
 impl<'a> Interp<'a> {
@@ -101,6 +112,40 @@ impl<'a> Interp<'a> {
             last_op: 0,
             pending_ex: None,
             native_log: Vec::new(),
+            layouts: None,
+        }
+    }
+
+    /// 挂上资源布局解析器，使 setContentView(R.layout.x) 能真正 inflate 出视图树
+    pub fn with_layouts(mut self, f: alloc::boxed::Box<dyn Fn(u32) -> Option<UiNode>>) -> Self {
+        self.layouts = Some(f);
+        self
+    }
+
+    fn build_ui(&mut self, node: &UiNode) -> u32 {
+        match node {
+            UiNode::Container(name, kids) => {
+                let cls = alloc::format!("Landroid/widget/{};", name);
+                let h = self.alloc_obj(cls);
+                let mut handles = Vec::with_capacity(kids.len());
+                for k in kids {
+                    handles.push(self.build_ui(k));
+                }
+                if let Some(o) = self.objects.get_mut(h as usize - 1) {
+                    o.children.extend(handles.iter().copied());
+                }
+                h
+            }
+            UiNode::Text(name, text) => {
+                let cls = alloc::format!("Landroid/widget/{};", name);
+                let h = self.alloc_obj(cls);
+                if let Some(t) = text {
+                    if let Some(o) = self.objects.get_mut(h as usize - 1) {
+                        o.text = Some(t.clone());
+                    }
+                }
+                h
+            }
         }
     }
 
@@ -1147,6 +1192,29 @@ impl<'a> Interp<'a> {
                     o.children.push(child);
                 }
                 Ok(0)
+            }
+            "Landroid/app/Activity;->setContentView(I)V" => {
+                let resid = arg(0)? as u32;
+                let node = match self.layouts.as_ref() {
+                    Some(f) => f(resid),
+                    None => None,
+                };
+                match node {
+                    Some(n) => {
+                        let h = self.build_ui(&n);
+                        if let Some(o) = self.objects.get_mut(this as usize - 1) {
+                            o.fields.insert(u32::MAX, h);
+                            self.native_log
+                                .push(alloc::format!("setContentView(layout #{:#010x} -> view#{})", resid, h));
+                        }
+                        Ok(0)
+                    }
+                    None => {
+                        self.native_log
+                            .push(alloc::format!("setContentView(#{:#010x}): 无布局解析器或资源不存在", resid));
+                        Ok(0)
+                    }
+                }
             }
             "Landroid/app/Activity;->setContentView(Landroid/view/View;)V" => {
                 let v = arg(0)?;
