@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiraX OS — 自研内核与自研运行时</title>
+<meta name="description" content="KiraX OS 是从引导扇区到应用界面全部自研的操作系统，包含自研内核、自研 DEX 运行时与卓工坊工具链。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230b0b0c'/%3E%3Cpath d='M8 6v20M8 16l10-10M8 16l11 10' stroke='%23c8a45c' stroke-width='2.4' fill='none'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --paper:#0b0b0c;
+    --paper-2:#101012;
+    --ink:#e9e5dd;
+    --muted:#8b8880;
+    --faint:#5d5b56;
+    --line:rgba(233,229,221,.13);
+    --line-strong:rgba(233,229,221,.26);
+    --brass:#c8a45c;
+    --brass-dim:rgba(200,164,92,.5);
+    --serif:"Iowan Old Style","Palatino Linotype","Songti SC","Noto Serif CJK SC",Georgia,serif;
+    --mono:"SFMono-Regular",Menlo,Consolas,"Liberation Mono","Courier New",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    --pad:clamp(20px,5vw,96px);
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font-family:var(--sans);font-size:16px;line-height:1.72;
+    -webkit-font-smoothing:antialiased;overflow-x:hidden;
+  }
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;z-index:1;
+    background-image:url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.32'/%3E%3C/svg%3E");
+    opacity:.035;mix-blend-mode:screen;
+  }
+  a{color:inherit;text-decoration:none}
+  ::selection{background:var(--brass);color:#0b0b0c}
+
+  .wrap{max-width:1240px;margin:0 auto;padding:0 var(--pad)}
+
+  /* ---------- header ---------- */
+  header{
+    position:fixed;top:0;left:0;right:0;z-index:40;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:18px var(--pad);
+    border-bottom:1px solid transparent;
+    transition:background .4s ease,border-color .4s ease,padding .4s ease;
+  }
+  header.solid{background:rgba(11,11,12,.86);backdrop-filter:blur(14px);border-bottom-color:var(--line);padding:12px var(--pad)}
+  .brand{display:flex;align-items:center;gap:12px;font-family:var(--mono);font-size:13px;letter-spacing:.22em}
+  .brand svg{width:20px;height:20px;flex:none}
+  .brand b{font-weight:500;letter-spacing:.3em}
+  nav{display:flex;gap:clamp(14px,2.4vw,34px);font-family:var(--mono);font-size:12px;letter-spacing:.12em;color:var(--muted)}
+  nav a{position:relative;padding:4px 0;transition:color .3s}
+  nav a::after{content:"";position:absolute;left:0;right:100%;bottom:0;height:1px;background:var(--brass);transition:right .35s ease}
+  nav a:hover{color:var(--ink)}
+  nav a:hover::after{right:0}
+  .hver{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--brass);border:1px solid var(--brass-dim);padding:5px 10px}
+  @media (max-width:820px){nav{display:none}}
+
+  /* ---------- hero ---------- */
+  .hero{position:relative;min-height:100svh;display:flex;align-items:center;padding-top:96px;padding-bottom:64px;overflow:hidden}
+  .hero::before{
+    content:"";position:absolute;inset:0;z-index:0;
+    background:
+      radial-gradient(900px 520px at 78% 18%,rgba(200,164,92,.10),transparent 62%),
+      radial-gradient(700px 700px at 8% 92%,rgba(200,164,92,.05),transparent 66%);
+  }
+  .hero::after{
+    content:"";position:absolute;inset:0;z-index:0;opacity:.55;
+    background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+    background-size:88px 88px;
+    mask-image:radial-gradient(80% 70% at 50% 40%,#000 20%,transparent 78%);
+    -webkit-mask-image:radial-gradient(80% 70% at 50% 40%,#000 20%,transparent 78%);
+  }
+  .hero-grid{position:relative;z-index:2;display:grid;grid-template-columns:1.15fr .85fr;gap:clamp(28px,4vw,72px);align-items:end;width:100%}
+  .eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.32em;color:var(--muted);display:flex;align-items:center;gap:14px;margin-bottom:26px}
+  .eyebrow i{display:block;width:44px;height:1px;background:var(--line-strong)}
+  h1{
+    font-family:var(--serif);font-weight:400;
+    font-size:clamp(64px,11.4vw,178px);line-height:.9;letter-spacing:-.045em;
+    margin:0 0 6px;
+  }
+  h1 .v{
+    font-family:var(--mono);font-size:clamp(12px,1.2vw,17px);letter-spacing:.2em;
+    color:var(--brass);vertical-align:top;margin-left:.6em;position:relative;top:.9em;
+  }
+  .hero-sub{font-family:var(--serif);font-size:clamp(19px,2.1vw,30px);line-height:1.5;color:var(--ink);margin:20px 0 0;max-width:30ch;letter-spacing:-.01em}
+  .hero-body{color:var(--muted);max-width:52ch;margin:22px 0 0;font-size:15px}
+  .meta{display:flex;flex-wrap:wrap;gap:0;margin-top:38px;border-top:1px solid var(--line)}
+  .meta div{padding:14px 26px 0 0;margin-right:26px;border-right:1px solid var(--line)}
+  .meta div:last-child{border:0;margin-right:0}
+  .meta dt{font-family:var(--mono);font-size:10px;letter-spacing:.2em;color:var(--faint);margin:0 0 4px}
+  .meta dd{margin:0;font-family:var(--mono);font-size:13px;letter-spacing:.04em;color:var(--ink)}
+  .cta{display:flex;flex-wrap:wrap;gap:14px;margin-top:34px}
+  .btn{
+    font-family:var(--mono);font-size:12px;letter-spacing:.16em;
+    padding:14px 26px;border:1px solid var(--line-strong);color:var(--ink);
+    position:relative;overflow:hidden;transition:color .35s,border-color .35s;
+  }
+  .btn span{position:relative;z-index:2}
+  .btn::before{content:"";position:absolute;inset:0;background:var(--ink);transform:translateY(101%);transition:transform .42s cubic-bezier(.16,.84,.28,1)}
+  .btn:hover{color:var(--paper);border-color:var(--ink)}
+  .btn:hover::before{transform:translateY(0)}
+  .btn.solid{border-color:var(--brass);color:var(--brass)}
+  .btn.solid::before{background:var(--brass)}
+  .btn.solid:hover{color:#0b0b0c}
+
+  /* terminal */
+  .term{
+    border:1px solid var(--line);background:linear-gradient(180deg,rgba(16,16,18,.96),rgba(11,11,12,.96));
+    font-family:var(--mono);font-size:12.5px;line-height:1.85;letter-spacing:.01em;
+    box-shadow:0 40px 120px -40px rgba(0,0,0,.9);
+  }
+  .term-bar{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line);color:var(--faint);font-size:10.5px;letter-spacing:.16em}
+  .term-bar em{font-style:normal;color:var(--brass)}
+  .term-body{padding:18px 18px 22px;min-height:392px;white-space:pre;overflow-x:auto;font-size:12px;letter-spacing:0}
+  .term-body .p{color:var(--brass)}
+  .term-body .c{color:var(--ink)}
+  .term-body .o{color:var(--muted)}
+  .term-body .ok{color:#8fbf7f}
+  .caret{display:inline-block;width:7px;height:14px;background:var(--brass);vertical-align:-2px;animation:blink 1.15s step-end infinite}
+  @keyframes blink{50%{opacity:0}}
+  @media (max-width:980px){.hero-grid{grid-template-columns:1fr;align-items:start}.term{order:2}}
+
+  .scroll-hint{position:absolute;left:var(--pad);bottom:26px;font-family:var(--mono);font-size:10px;letter-spacing:.24em;color:var(--faint);display:flex;align-items:center;gap:10px;z-index:2}
+  .scroll-hint i{display:block;width:1px;height:32px;background:linear-gradient(var(--brass),transparent);animation:drop 2.4s ease-in-out infinite}
+  @keyframes drop{0%,100%{transform:scaleY(.4);opacity:.4}50%{transform:scaleY(1);opacity:1}}
+
+  /* ---------- section frame ---------- */
+  section{position:relative;z-index:2}
+  .sec{padding:clamp(70px,9vw,132px) 0;border-top:1px solid var(--line)}
+  .sec-head{display:grid;grid-template-columns:110px 1fr;gap:clamp(16px,3vw,48px);align-items:start;margin-bottom:clamp(34px,5vw,64px)}
+  .sec-num{font-family:var(--mono);font-size:11px;letter-spacing:.24em;color:var(--brass);padding-top:12px}
+  .sec-title{font-family:var(--serif);font-size:clamp(30px,3.6vw,52px);line-height:1.16;letter-spacing:-.02em;margin:0}
+  .sec-desc{color:var(--muted);margin:14px 0 0;max-width:62ch;font-size:15px}
+  @media (max-width:760px){.sec-head{grid-template-columns:1fr}.sec-num{padding-top:0}}
+
+  /* pillars */
+  .pillars{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line)}
+  .pillar{padding:36px 30px 44px 0;border-right:1px solid var(--line);position:relative;transition:background .45s}
+  .pillar:last-child{border-right:0}
+  .pillar::after{content:"";position:absolute;left:0;top:0;height:1px;width:0;background:var(--brass);transition:width .6s cubic-bezier(.16,.84,.28,1)}
+  .pillar:hover{background:rgba(200,164,92,.035)}
+  .pillar:hover::after{width:100%}
+  .pillar .idx{font-family:var(--mono);font-size:10px;letter-spacing:.24em;color:var(--brass);display:block;margin-bottom:40px}
+  .pillar h3{font-family:var(--serif);font-size:clamp(24px,2.4vw,32px);font-weight:400;margin:0 0 4px;letter-spacing:-.01em}
+  .pillar .st{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--faint);display:block;margin-bottom:18px}
+  .pillar p{color:var(--muted);font-size:14.5px;margin:0 0 22px}
+  .pillar ul{list-style:none;margin:0;padding:0;font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;color:var(--muted)}
+  .pillar li{padding:8px 0;border-top:1px solid var(--line);display:flex;gap:10px}
+  .pillar li::before{content:"—";color:var(--brass)}
+  @media (max-width:900px){.pillars{grid-template-columns:1fr}.pillar{border-right:0;border-bottom:1px solid var(--line);padding-right:0}}
+
+  /* flow */
+  .flow{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .step{padding:30px 26px 34px 0;border-right:1px solid var(--line);position:relative}
+  .step:last-child{border-right:0}
+  .step .sn{font-family:var(--mono);font-size:10px;letter-spacing:.22em;color:var(--brass);display:block;margin-bottom:26px}
+  .step h5{font-family:var(--serif);font-size:22px;font-weight:400;margin:0 0 12px;letter-spacing:-.01em}
+  .step p{color:var(--muted);font-size:13.5px;margin:0 0 18px;line-height:1.75}
+  .step .sm{font-family:var(--mono);font-size:10px;letter-spacing:.12em;color:var(--faint)}
+  .step::after{content:"";position:absolute;left:0;bottom:0;width:0;height:1px;background:var(--brass);transition:width .7s cubic-bezier(.16,.84,.28,1)}
+  .step:hover::after{width:100%}
+  @media (max-width:980px){.flow{grid-template-columns:1fr 1fr}.step:nth-child(2){border-right:0}}
+  @media (max-width:620px){.flow{grid-template-columns:1fr}.step{border-right:0;border-bottom:1px solid var(--line)}}
+
+  /* metrics */
+  .metrics{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .metric{padding:34px 24px 38px;border-right:1px solid var(--line)}
+  .metric:last-child{border-right:0}
+  .metric .n{font-family:var(--serif);font-size:clamp(38px,4.6vw,64px);line-height:1;letter-spacing:-.03em;display:flex;align-items:baseline;gap:6px}
+  .metric .n small{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:var(--brass)}
+  .metric .l{font-size:13px;color:var(--ink);margin:14px 0 2px}
+  .metric .note{font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;color:var(--faint);line-height:1.6}
+  @media (max-width:880px){.metrics{grid-template-columns:1fr 1fr}.metric:nth-child(2){border-right:0}.metric:nth-child(1),.metric:nth-child(2){border-bottom:1px solid var(--line)}}
+
+  /* changelog */
+  .log{border-top:1px solid var(--line)}
+  .row{display:grid;grid-template-columns:150px 96px 1fr 40px;gap:18px;align-items:baseline;padding:22px 0;border-bottom:1px solid var(--line);cursor:pointer;transition:background .35s}
+  .row:hover{background:rgba(233,229,221,.025)}
+  .row .date{font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;color:var(--faint)}
+  .row .ver{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:var(--brass)}
+  .row .tt{font-family:var(--serif);font-size:clamp(17px,1.7vw,22px);letter-spacing:-.01em}
+  .row .plus{font-family:var(--mono);color:var(--faint);text-align:right;transition:transform .35s,color .35s}
+  .row.open .plus{transform:rotate(45deg);color:var(--brass)}
+  .row .body{grid-column:3 / 4;color:var(--muted);font-size:14px;max-height:0;overflow:hidden;transition:max-height .45s ease,margin .45s ease;margin:0}
+  .row .body p{margin:0}
+  .row.open .body{max-height:220px;margin-top:12px}
+  .row .body code{font-family:var(--mono);font-size:11.5px;color:var(--brass);border:1px solid var(--line);padding:2px 7px;margin-right:8px}
+  @media (max-width:760px){.row{grid-template-columns:1fr 80px}.row .date{grid-column:1}.row .tt{grid-column:1 / 3}.row .body{grid-column:1 / 3}.row .plus{display:none}}
+
+  /* roadmap */
+  .plan{border-top:1px solid var(--line)}
+  .plan-row{display:grid;grid-template-columns:130px 1fr;gap:22px;padding:26px 0;border-bottom:1px solid var(--line)}
+  .tag{font-family:var(--mono);font-size:10px;letter-spacing:.18em;border:1px solid var(--line-strong);padding:4px 9px;color:var(--muted);align-self:start;white-space:nowrap}
+  .tag.now{color:var(--brass);border-color:var(--brass-dim)}
+  .plan-row h4{margin:0 0 6px;font-family:var(--serif);font-size:clamp(18px,1.9vw,24px);font-weight:400}
+  .plan-row p{margin:0;color:var(--muted);font-size:14px;max-width:64ch}
+  @media (max-width:700px){.plan-row{grid-template-columns:1fr;gap:10px}}
+
+  /* downloads */
+  .dl{border-top:1px solid var(--line)}
+  .dl a{
+    display:grid;grid-template-columns:1fr 180px 40px;gap:20px;align-items:center;
+    padding:30px 4px;border-bottom:1px solid var(--line);transition:padding-left .4s ease,background .4s;
+  }
+  .dl a:hover{padding-left:18px;background:rgba(200,164,92,.03)}
+  .dl .nm{font-family:var(--serif);font-size:clamp(20px,2.2vw,28px);letter-spacing:-.01em}
+  .dl .nm em{font-style:normal;display:block;font-family:var(--sans);font-size:13.5px;color:var(--muted);margin-top:6px;letter-spacing:0}
+  .dl .mt{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--faint)}
+  .dl .ar{font-family:var(--mono);color:var(--brass);transition:transform .4s}
+  .dl a:hover .ar{transform:translateX(8px)}
+  @media (max-width:700px){.dl a{grid-template-columns:1fr 30px}.dl .mt{display:none}}
+
+  /* statement */
+  .state{padding:clamp(80px,12vw,170px) 0;border-top:1px solid var(--line);text-align:left}
+  .state p{font-family:var(--serif);font-size:clamp(24px,3.4vw,46px);line-height:1.42;letter-spacing:-.02em;margin:0;max-width:34ch}
+  .state p em{font-style:italic;color:var(--brass)}
+  .state .sig{margin-top:34px;font-family:var(--mono);font-size:11px;letter-spacing:.2em;color:var(--faint)}
+  .state .sig b{color:var(--ink);font-weight:400}
+
+  footer{border-top:1px solid var(--line);padding:46px 0 60px;position:relative;z-index:2}
+  .foot{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:32px;font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;color:var(--faint)}
+  .foot b{display:block;color:var(--ink);font-size:12px;letter-spacing:.14em;margin-bottom:12px;font-weight:400}
+  .foot a:hover{color:var(--brass)}
+  .foot p{margin:0 0 6px;line-height:1.9}
+  .colophon{margin-top:40px;padding-top:20px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--faint)}
+
+  /* reveal */
+  .rv{opacity:0;transform:translateY(26px);transition:opacity .9s cubic-bezier(.16,.84,.28,1),transform .9s cubic-bezier(.16,.84,.28,1)}
+  .rv.in{opacity:1;transform:none}
+  @media (prefers-reduced-motion:reduce){.rv{opacity:1;transform:none;transition:none}.caret,.scroll-hint i{animation:none}}
+</style>
+</head>
+<body>
+
+<header id="hd">
+  <a class="brand" href="#top">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 6v20M8 16l10-10M8 16l11 10" stroke="#c8a45c" stroke-width="2.4" fill="none"/></svg>
+    <b>KIRAX</b>
+  </a>
+  <nav>
+    <a href="#architecture">架构</a>
+    <a href="#path">路径</a>
+    <a href="#numbers">指标</a>
+    <a href="#changelog">版本</a>
+    <a href="#roadmap">路线图</a>
+    <a href="#download">获取</a>
+  </nav>
+  <div class="hver" id="hver">v—</div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <div class="eyebrow"><i></i><span>操作系统 / 自研内核 / 自研运行时</span></div>
+        <h1>KiraX<span class="v" id="heroVer">v1.0.0</span></h1>
+        <p class="hero-sub" id="tagline">自研内核，自研运行时。</p>
+        <p class="hero-body" id="summary"></p>
+        <dl class="meta">
+          <div><dt>当前版本</dt><dd id="mVer">1.0.0</dd></div>
+          <div><dt>构建</dt><dd id="mBuild">2027-01-01</dd></div>
+          <div><dt>提交</dt><dd id="mCommit">c0b9f7d</dd></div>
+          <div><dt>基础</dt><dd>无 Linux / 无 AOSP</dd></div>
+        </dl>
+        <div class="cta">
+          <a class="btn solid" href="#" id="repoBtn"><span>获取源码</span></a>
+          <a class="btn" href="#architecture"><span>查看架构</span></a>
+        </div>
+      </div>
+
+      <div class="term" aria-hidden="true">
+        <div class="term-bar"><span>zgf / 卓工坊运行时</span><em>LIVE OUTPUT</em></div>
+        <div class="term-body" id="termBody"></div>
+      </div>
+    </div>
+    <div class="scroll-hint"><i></i>SCROLL</div>
+  </section>
+
+  <section class="sec" id="architecture">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <div class="sec-num">01 / 架构</div>
+        <div>
+          <h2 class="sec-title">三层自研：引导、执行、交付</h2>
+          <p class="sec-desc">KiraX OS 不把自己接在别人的内核上。启动路径自己写，字节码自己解释，工具链自己造，三段之间只通过公开的接口相连。</p>
+        </div>
+      </div>
+      <div class="pillars" id="pillars"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="path">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <div class="sec-num">02 / 路径</div>
+        <div>
+          <h2 class="sec-title">一次启动经过什么</h2>
+          <p class="sec-desc">从按下电源到屏幕上出现一个字，数据沿这条链走完四段。每段都由本项目实现，段与段之间只有明确的接口。</p>
+        </div>
+      </div>
+      <div class="flow rv">
+        <div class="step">
+          <span class="sn">01</span>
+          <h5>引导</h5>
+          <p>UEFI 固件交出控制权，加载器读取 GPT 分区中的内核映像，建立最初的页表与栈。</p>
+          <span class="sm">boot.asm / uefi loader</span>
+        </div>
+        <div class="step">
+          <span class="sn">02</span>
+          <h5>内核</h5>
+          <p>初始化中断控制器与时基、挂载块设备、拿到帧缓冲，把控制台与文件系统立起来。</p>
+          <span class="sm">kernel / gic / virtio</span>
+        </div>
+        <div class="step">
+          <span class="sn">03</span>
+          <h5>运行时</h5>
+          <p>卓工坊装载 dex，解析方法表与指令流，在自研寄存器虚拟机上执行 Activity 生命周期。</p>
+          <span class="sm">kirax-dex / zgf</span>
+        </div>
+        <div class="step">
+          <span class="sn">04</span>
+          <h5>界面</h5>
+          <p>视图树成型，容器与文本节点按序布局，交给渲染层画到屏幕上。</p>
+          <span class="sm">view tree / render</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="numbers">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <div class="sec-num">03 / 指标</div>
+        <div>
+          <h2 class="sec-title">可以复核的数字</h2>
+          <p class="sec-desc">下面的量级来自仓库里真实存在的样本与测试，不是宣传口径：安装包大小、指令条数、未实现指令数、测试用例数都能在提交记录里对上。</p>
+        </div>
+      </div>
+      <div class="metrics rv" id="metrics"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="changelog">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <div class="sec-num">04 / 版本</div>
+        <div>
+          <h2 class="sec-title">每一次推进都留痕</h2>
+          <p class="sec-desc">版本记录与仓库提交一一对应。点开任意一行可以看到这次改了什么、修掉了哪一类缺陷。</p>
+        </div>
+      </div>
+      <div class="log" id="log"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="roadmap">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <div class="sec-num">05 / 路线</div>
+        <div>
+          <h2 class="sec-title">尚未完成的部分</h2>
+          <p class="sec-desc">把边界说清楚，比宣称什么都做完更有用。以下四条是当前的真实缺口。</p>
+        </div>
+      </div>
+      <div class="plan" id="plan"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="download">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <div class="sec-num">06 / 获取</div>
+        <div>
+          <h2 class="sec-title">源码、命令行、面板</h2>
+          <p class="sec-desc">全部在同一个仓库里维护，提交记录公开可查。</p>
+        </div>
+      </div>
+      <div class="dl" id="dl"></div>
+    </div>
+  </section>
+
+  <section class="state">
+    <div class="wrap">
+      <p class="rv">安卓套壳是租房子自己装修，自研系统是<em>自己搭瓦</em>。KiraX OS 选择后者：慢，但每一块砖都清楚来历。</p>
+      <div class="sig rv"><b>KIRAX OS</b> · 内核 / 运行时 / 工具链</div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div>
+        <b>KIRAX OS</b>
+        <p id="footNote"></p>
+      </div>
+      <div>
+        <b>站内</b>
+        <p><a href="#architecture">架构</a></p>
+        <p><a href="#changelog">版本记录</a></p>
+        <p><a href="#roadmap">路线图</a></p>
+      </div>
+      <div>
+        <b>仓库</b>
+        <p><a href="#" id="footRepo">GitHub</a></p>
+        <p><a href="admin.php">后台管理</a></p>
+      </div>
+    </div>
+    <div class="colophon">
+      <span>© <span id="year">2027</span> KiraX OS</span>
+      <span id="colophonVer">版本 —</span>
+      <span>本站由静态页面与后台数据驱动，更新即时生效</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var FALLBACK = {
+    site: {
+      tagline: "自研内核，自研运行时。从引导扇区到应用界面，每一行都自己写。",
+      summary: "KiraX OS 是一套从内核、设备驱动、图形输出到 DEX 运行时全部自研的操作系统。它不基于 Linux，不套壳 Android，也不复用任何现成运行时。",
+      version: "1.0.0", build: "2027-01-01", commit: "c0b9f7d",
+      repository: "https://github.com/luoxiapro/kirax-os",
+      license_note: "本项目不含 Android 源码、不含 Linux 内核代码。"
+    },
+    metrics: [],
+    pillars: [],
+    changelog: [],
+    roadmap: [],
+    downloads: []
+  };
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function render(d) {
+    var s = d.site || FALLBACK.site;
+    document.title = "KiraX OS — " + (s.tagline || "");
+    document.getElementById("heroVer").textContent = "v" + s.version;
+    document.getElementById("hver").textContent = "v" + s.version;
+    document.getElementById("mVer").textContent = s.version;
+    document.getElementById("mBuild").textContent = s.build;
+    document.getElementById("mCommit").textContent = s.commit;
+    document.getElementById("tagline").textContent = s.tagline;
+    document.getElementById("summary").textContent = s.summary;
+    document.getElementById("footNote").textContent = s.license_note;
+    document.getElementById("colophonVer").textContent = "版本 " + s.version + " · " + s.commit;
+    document.getElementById("year").textContent = String(new Date().getFullYear());
+    ["repoBtn", "footRepo"].forEach(function (id) {
+      var a = document.getElementById(id);
+      if (a && s.repository) { a.href = s.repository; a.target = "_blank"; a.rel = "noopener"; }
+    });
+
+    var pillars = document.getElementById("pillars");
+    (d.pillars || []).forEach(function (p) {
+      var box = el("article", "pillar rv");
+      box.appendChild(el("span", "idx", p.index));
+      box.appendChild(el("h3", null, p.title));
+      box.appendChild(el("span", "st", p.subtitle));
+      box.appendChild(el("p", null, p.body));
+      var ul = el("ul");
+      (p.points || []).forEach(function (pt) { ul.appendChild(el("li", null, pt)); });
+      box.appendChild(ul);
+      pillars.appendChild(box);
+    });
+
+    var mw = document.getElementById("metrics");
+    (d.metrics || []).forEach(function (m) {
+      var box = el("div", "metric");
+      var n = el("div", "n");
+      var num = el("span", null, "0");
+      num.dataset.target = String(m.value);
+      n.appendChild(num);
+      n.appendChild(el("small", null, m.unit || ""));
+      box.appendChild(n);
+      box.appendChild(el("div", "l", m.label || ""));
+      box.appendChild(el("div", "note", m.note || ""));
+      mw.appendChild(box);
+    });
+
+    var log = document.getElementById("log");
+    (d.changelog || []).forEach(function (c) {
+      var row = el("div", "row rv");
+      row.appendChild(el("div", "date", c.date));
+      row.appendChild(el("div", "ver", c.version));
+      row.appendChild(el("div", "tt", c.title));
+      row.appendChild(el("div", "plus", "+"));
+      var body = el("div", "body");
+      var p = el("p");
+      if (c.commit) p.appendChild(el("code", null, c.commit));
+      p.appendChild(document.createTextNode(c.body || ""));
+      body.appendChild(p);
+      row.appendChild(body);
+      row.addEventListener("click", function () { row.classList.toggle("open"); });
+      log.appendChild(row);
+    });
+
+    var plan = document.getElementById("plan");
+    (d.roadmap || []).forEach(function (r) {
+      var row = el("div", "plan-row rv");
+      var tag = el("span", "tag" + (r.stage === "进行中" ? " now" : ""), r.stage);
+      row.appendChild(tag);
+      var box = el("div");
+      box.appendChild(el("h4", null, r.title));
+      box.appendChild(el("p", null, r.body));
+      row.appendChild(box);
+      plan.appendChild(row);
+    });
+
+    var dl = document.getElementById("dl");
+    (d.downloads || []).forEach(function (x) {
+      var a = el("a", "rv");
+      a.href = x.href; a.target = "_blank"; a.rel = "noopener";
+      var nm = el("div", "nm", x.name);
+      nm.appendChild(el("em", null, x.desc));
+      a.appendChild(nm);
+      a.appendChild(el("div", "mt", x.meta));
+      a.appendChild(el("div", "ar", "->"));
+      dl.appendChild(a);
+    });
+  }
+
+  // 终端演示：真实命令与真实输出
+  var LINES = [
+    { t: "$ zgf run hello.apk -m answer", c: "p" },
+    { t: "  42", c: "ok" },
+    { t: "$ zgf run hello.apk -m sumTo --args 100", c: "p" },
+    { t: "  5050", c: "ok" },
+    { t: "$ zgf run hello.apk -m fillProbe", c: "p" },
+    { t: "  34", c: "ok" },
+    { t: "$ zgf ui hello.apk --activity Main", c: "p" },
+    { t: "  LinearLayout", c: "o" },
+    { t: "    TextView \"KiraX 2027 桌面\"", c: "o" },
+    { t: "    TextView \"卓工坊 runtime v0.2\"", c: "o" },
+    { t: "$ zgf inspect Studio.apk", c: "p" },
+    { t: "  257909 条指令 / 0 条未实现", c: "ok" }
+  ];
+
+
+  function typeset() {
+    var box = document.getElementById("termBody");
+    var i = 0, j = 0, line = null;
+    function step() {
+      if (i >= LINES.length) {
+        var c = el("span", "caret");
+        box.appendChild(c);
+        return;
+      }
+      if (!line) {
+        line = el("div", LINES[i].c);
+        box.appendChild(line);
+        j = 0;
+      }
+      var full = LINES[i].t;
+      line.textContent = full.slice(0, j);
+      j += 2;
+      if (j >= full.length) {
+        line.textContent = full;
+        i += 1; line = null;
+      }
+      setTimeout(step, LINES[i - 1] && LINES[i - 1].c === "o" ? 26 : 16);
+    }
+    step();
+  }
+
+  function counters() {
+    var nodes = document.querySelectorAll("[data-target]");
+    nodes.forEach(function (n) {
+      var target = parseInt(n.dataset.target, 10) || 0;
+      var still = location.search.indexOf("still") >= 0;
+      var start = performance.now(), dur = 1400;
+      if (still) { n.textContent = String(target).replace(/\B(?=(\d{3})+(?!\d))/g, ","); return; }
+      function tick(now) {
+        var p = Math.min(1, (now - start) / dur);
+        var e = 1 - Math.pow(1 - p, 3);
+        n.textContent = String(Math.round(target * e)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        if (p < 1) requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    });
+  }
+
+  function reveals() {
+    var items = document.querySelectorAll(".rv");
+    if (!("IntersectionObserver" in window)) {
+      items.forEach(function (n) { n.classList.add("in"); });
+      return;
+    }
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (e.isIntersecting) {
+          e.target.classList.add("in");
+          io.unobserve(e.target);
+        }
+      });
+    }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+    items.forEach(function (n) { io.observe(n); });
+  }
+
+  function chrome() {
+    var hd = document.getElementById("hd");
+    function onScroll() {
+      if (window.scrollY > 24) hd.classList.add("solid");
+      else hd.classList.remove("solid");
+    }
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+  }
+
+  function boot(data) {
+    render(data);
+    chrome();
+    reveals();
+    typeset();
+    setTimeout(function () {
+      var mw = document.getElementById("metrics");
+      if (!mw) return;
+      var r = mw.getBoundingClientRect();
+      if (r.top < window.innerHeight && r.bottom > 0) { counters(); return; }
+      if (!("IntersectionObserver" in window)) { counters(); return; }
+      var io = new IntersectionObserver(function (es) {
+        if (es[0].isIntersecting) { counters(); io.disconnect(); }
+      }, { threshold: 0.25 });
+      io.observe(mw);
+    }, 60);
+  }
+
+  fetch("data.json", { cache: "no-store" })
+    .then(function (r) { if (!r.ok) throw new Error("data.json " + r.status); return r.json(); })
+    .then(boot)
+    .catch(function () { boot(FALLBACK); });
+})();
+</script>
+</body>
+</html>
