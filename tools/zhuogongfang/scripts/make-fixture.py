@@ -127,6 +127,12 @@ def build_dex():
         "setOnClickListener",  # 65
         "(Landroid/view/View$OnClickListener;)V",  # 66
         "监听器回调成功",  # 67
+        "Lcom/zgf/demo/Base;",  # 68
+        "Lcom/zgf/demo/Child;",  # 69
+        "Base.java",  # 70
+        "Child.java",  # 71
+        "greet",  # 72
+        "vcallProbe",  # 73
     ]
     s_index = {s: i for i, s in enumerate(strings)}
     types = [
@@ -148,7 +154,10 @@ def build_dex():
         s_index["Landroid/os/Looper;"],
         s_index["Lcom/zgf/demo/Main$1;"],
         s_index["Landroid/view/View$OnClickListener;"],
+        s_index["Lcom/zgf/demo/Base;"],   # 18 BASE
+        s_index["Lcom/zgf/demo/Child;"],  # 19 CHILD
     ]
+    BASE, CHILD = 18, 19
     # proto: (shorty_idx, return_type_idx, params)
     BUNDLE, SB, STR, INT = 5, 6, 7, 8
     TV, LL, CTX, VIEW, CHSEQ, ACT = 9, 10, 11, 12, 13, 14
@@ -190,6 +199,7 @@ def build_dex():
         (0, 0, s_index["classProbe"]),     # ()I
         (0, 0, s_index["floatProbe"]),     # ()I
         (0, 14, s_index["onBtnClick"]),    # (View)V —— 布局里 android:onClick 指向它
+        (0, 0, s_index["vcallProbe"]),     # ()I —— 验证按接收者真实类型派发
     ]
     # 外部方法 id 从 Main 的方法个数之后开始，动态算，别再手写魔数
     FB = len(methods)
@@ -232,6 +242,23 @@ def build_dex():
         (MAIN1, 8, s_index["<init>"]),        # Main$1.<init>()V
         (MAIN1, 14, s_index["onClick"]),      # Main$1.onClick(View)V
     ]
+
+    # 继承体系：Base.greet 返回 1，Child 覆写成 2；vcallProbe 用 Base 的 method id 去 invoke-virtual
+    MB = MI_ONCLICK + 1
+    MBG, MCG, MCI = MB, MB + 1, MB + 2
+    extra_methods = [
+        (BASE, 0, s_index["greet"]),        # Base.greet()I
+        (CHILD, 0, s_index["greet"]),       # Child.greet()I（覆写）
+        (CHILD, 8, s_index["<init>"]),      # Child.<init>()V
+    ]
+    code_vcall = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 11) + struct.pack(
+        "<HHHHHHHHHH", 0x0022, CHILD, 0x1070, MCI, 0x0000, 0x106E, MBG, 0x0000, 0x000A, 0x000F
+    )[:22]
+    code_base_greet = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 2) + struct.pack("<HH", 0x0112, 0x000F)
+    code_child_greet = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 2) + struct.pack("<HH", 0x0212, 0x000F)
+    code_child_init = struct.pack("<HHHHII", 1, 1, 0, 0, 0, 4) + struct.pack(
+        "<HHH", 0x1070, M_OBJ_INIT, 0x0000
+    ) + struct.pack("<H", 0x000E)
 
     code_answer = struct.pack("<HHHHII", 1, 0, 0, 0, 0, 3) + struct.pack(
         "<HHH", 0x0013, 0x002A, 0x000F
@@ -540,7 +567,7 @@ def build_dex():
 
     # method_ids
     method_off = w.here()
-    for cls, proto, name in (methods + foreign + inner_methods):
+    for cls, proto, name in (methods + foreign + inner_methods + extra_methods):
         w.u16(cls)
         w.u16(proto)
         w.u32(name)
@@ -561,8 +588,8 @@ def build_dex():
 
     # code_item 们
     code_offs = []
-    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt, code_btn,
-             code_init, code_onclick):
+    for code in (code_answer, code_sum, code_sumarr, code_pick, code_probe, code_catch, code_oncreate, code_filled, code_fill, code_inst, code_class, code_flt, code_btn, code_vcall,
+             code_init, code_onclick, code_base_greet, code_child_greet, code_child_init):
         w.pad4()
         code_offs.append(w.here())
         w.raw(code)
@@ -598,6 +625,33 @@ def build_dex():
     w.raw(uleb(code_offs[len(methods) + 1]))
     w.pad4()
 
+    # class_data（Base）：virtual = greet
+    w.pad4()
+    class_data_base = w.here()
+    w.raw(uleb(0))
+    w.raw(uleb(0))
+    w.raw(uleb(0))
+    w.raw(uleb(1))
+    w.raw(uleb(MBG))
+    w.raw(uleb(0x0001))
+    w.raw(uleb(code_offs[len(methods) + 2]))
+    w.pad4()
+
+    # class_data（Child）：direct = <init>，virtual = greet
+    w.pad4()
+    class_data_child = w.here()
+    w.raw(uleb(0))
+    w.raw(uleb(0))
+    w.raw(uleb(1))
+    w.raw(uleb(1))
+    w.raw(uleb(MCI))
+    w.raw(uleb(0x10001))
+    w.raw(uleb(code_offs[len(methods) + 4]))
+    w.raw(uleb(MCG))
+    w.raw(uleb(0x0001))
+    w.raw(uleb(code_offs[len(methods) + 3]))
+    w.pad4()
+
     # 接口表：Main$1 implements View$OnClickListener
     w.pad4()
     iface_off = w.here()
@@ -625,6 +679,24 @@ def build_dex():
     w.u32(0)
     w.u32(class_data_inner)
     w.u32(0)
+    # Base
+    w.u32(BASE)
+    w.u32(0x0001)
+    w.u32(1)  # superclass Object
+    w.u32(0)
+    w.u32(s_index["Base.java"])
+    w.u32(0)
+    w.u32(class_data_base)
+    w.u32(0)
+    # Child：superclass = Base
+    w.u32(CHILD)
+    w.u32(0x0001)
+    w.u32(BASE)
+    w.u32(0)
+    w.u32(s_index["Child.java"])
+    w.u32(0)
+    w.u32(class_data_child)
+    w.u32(0)
 
     # 文件头与表项偏移回填
     blob = bytearray(w.b)
@@ -648,9 +720,9 @@ def build_dex():
     struct.pack_into("<I", header, 76, proto_off)
     struct.pack_into("<I", header, 80, 0)
     struct.pack_into("<I", header, 84, 0)
-    struct.pack_into("<I", header, 88, len(methods) + len(foreign) + len(inner_methods))
+    struct.pack_into("<I", header, 88, len(methods) + len(foreign) + len(inner_methods) + len(extra_methods))
     struct.pack_into("<I", header, 92, method_off)
-    struct.pack_into("<I", header, 96, 2)  # class_defs_size
+    struct.pack_into("<I", header, 96, 4)  # class_defs_size
     struct.pack_into("<I", header, 100, class_def_off)
     struct.pack_into("<I", header, 104, file_size - 0x70)  # data_size
     struct.pack_into("<I", header, 108, 0x70)  # data_off

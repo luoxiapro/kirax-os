@@ -362,6 +362,40 @@ impl<'a> Interp<'a> {
         self.run()
     }
 
+    /// 接收者真实类型上的方法解析（类 → 父类 → 接口），找不到就沿用静态解析结果
+    fn resolve_virtual(&self, mid: u32, recv: u32) -> u32 {
+        if recv == 0 {
+            return mid;
+        }
+        let actual = match self.objects.get(recv as usize - 1) {
+            Some(o) => o.class.clone(),
+            None => return mid,
+        };
+        let declared = match self.dex.method(mid) {
+            Some(m) => m,
+            None => return mid,
+        };
+        // 构造器永不派发：子类的 <init> 里 invoke-direct 调父类 <init> 是常态
+        if declared.name == "<init>" || declared.name == "<clinit>" {
+            return mid;
+        }
+        if declared.class == actual {
+            return mid;
+        }
+        let (name, shorty) = (declared.name.clone(), declared.shorty.clone());
+        for c in self.dex.chain(&actual) {
+            if let Some(m) = self
+                .dex
+                .methods
+                .iter()
+                .find(|m| m.class == c && m.name == name && m.shorty == shorty && m.code_off >= 0)
+            {
+                return m.idx;
+            }
+        }
+        mid
+    }
+
     /// 解释循环：执行栈顶帧直到它 return（嵌套调用在 step 内递归完成）
     fn run(&mut self) -> R<u64> {
         loop {
@@ -996,7 +1030,13 @@ impl<'a> Interp<'a> {
                     self.invoke_method(midx, &arg_regs, false)?
                 } else {
                     let recv = self.reg(recv_reg)?;
-                    self.invoke_instance(midx, recv, &arg_regs, false)?
+                    // 虚/接口调用按接收者真实类型派发；direct/super 走静态解析结果
+                    let target = if matches!(op, 0x6e | 0x72 | 0x74 | 0x78) {
+                        self.resolve_virtual(midx, recv)
+                    } else {
+                        midx
+                    };
+                    self.invoke_instance(target, recv, &arg_regs, false)?
                 };
                 self.top_mut().pending_ret = Some(ret);
                 nxt!(3)

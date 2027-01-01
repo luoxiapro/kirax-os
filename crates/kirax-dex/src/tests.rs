@@ -533,3 +533,20 @@ fn context_and_looper_stubs() {
     assert!(log.contains("LayoutInflater"), "log={}", log);
     assert!(log.contains("Looper.getMainLooper"), "log={}", log);
 }
+
+#[test]
+fn virtual_dispatch_by_receiver() {
+    use crate::dex::DexFile;
+    use crate::interp::Interp;
+    // Base.greet 返回 1，Child 覆写成 2；调用点写的是 Base.greet 的 method id
+    let data = include_bytes!("../testdata/hello.dex");
+    let dex = DexFile::parse(data).expect("parse");
+    let mid = dex
+        .methods
+        .iter()
+        .find(|m| m.name == "vcallProbe" && m.shorty == "()I")
+        .expect("vcallProbe 存在")
+        .idx;
+    let mut ip = Interp::new(&dex);
+    assert_eq!(ip.invoke_method(mid, &[], true).expect("run"), 2);
+}

@@ -69,6 +69,8 @@ pub struct DexFile<'a> {
     /// 所有方法（class_data 聚合，idx 递增排序）
     pub methods: Vec<Method>,
     pub class_count: u32,
+    /// 类 → (父类, 直接接口列表)，用于按接收者真实类型派发
+    pub hierarchy: Vec<(String, Option<String>, Vec<String>)>,
 }
 
 fn err_of(e: ReadErr) -> DexErr {
@@ -174,6 +176,7 @@ impl<'a> DexFile<'a> {
         }
 
         // 方法 id（具体化类/名/原型）
+        let mut hierarchy: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
         let mut methods = Vec::new();
         if method_size > 0 && method_off > 0 {
             for i in 0..method_size as usize {
@@ -209,14 +212,28 @@ impl<'a> DexFile<'a> {
                     .map_err(err_of)?;
                 let class_idx = r2.u32().map_err(err_of)?;
                 let access_flags = r2.u32().map_err(err_of)?;
-                let _super_idx = r2.u32().map_err(err_of)?;
-                let _interfaces_off = r2.u32().map_err(err_of)?;
+                let super_idx = r2.u32().map_err(err_of)?;
+                let interfaces_off = r2.u32().map_err(err_of)?;
                 let _source_idx = r2.u32().map_err(err_of)?;
                 let _annotations_off = r2.u32().map_err(err_of)?;
                 let class_data_off = r2.u32().map_err(err_of)?;
                 let _static_values_off = r2.u32().map_err(err_of)?;
-                let _ = class_idx;
                 let _ = access_flags;
+                // 记录继承关系：父类 + 直接实现的接口
+                if let Some(name) = types.get(class_idx as usize) {
+                    let sup = if super_idx == u32::MAX || super_idx == 0 {
+                        None
+                    } else {
+                        types.get(super_idx as usize).cloned()
+                    };
+                    let mut ifs = Vec::new();
+                    if interfaces_off != 0 {
+                        if let Ok(list) = parse_type_list(data, interfaces_off, &types) {
+                            ifs = list;
+                        }
+                    }
+                    hierarchy.push((name.clone(), sup, ifs));
+                }
                 if class_data_off == 0 {
                     continue; // 无方法体
                 }
@@ -239,7 +256,34 @@ impl<'a> DexFile<'a> {
             protos,
             methods,
             class_count: class_size,
+            hierarchy,
         })
+    }
+
+    /// 从某个类出发的可达类型序列：自身 → 父类链 → 各级接口，去重、限深
+    pub fn chain(&self, class: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut cur = Some(class.to_string());
+        let mut guard = 0;
+        while let Some(c) = cur {
+            if guard > 32 || out.iter().any(|x| *x == c) {
+                break;
+            }
+            out.push(c.clone());
+            guard += 1;
+            let entry = self.hierarchy.iter().find(|(n, _, _)| *n == c);
+            let (sup, ifs) = match entry {
+                Some((_, s, i)) => (s.clone(), i.clone()),
+                None => (None, Vec::new()),
+            };
+            for i in ifs {
+                if !out.iter().any(|x| *x == i) {
+                    out.push(i);
+                }
+            }
+            cur = sup;
+        }
+        out
     }
 
     /// 取方法（按 method id）；越界返回 None
@@ -289,6 +333,18 @@ pub fn split_shorty(shorty: &str) -> (Vec<String>, String) {
         ret = shorty[i..].to_string();
     }
     (ps, ret)
+}
+
+/// 解析 type_list（size + u16 type_idx 序列）
+pub fn parse_type_list(data: &[u8], off: u32, types: &[String]) -> R<Vec<String>> {
+    let mut r = Reader::at(data, off as usize);
+    let n = r.u32().map_err(err_of)? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ti = r.u16().map_err(err_of)? as usize;
+        out.push(types.get(ti).cloned().unwrap_or_default());
+    }
+    Ok(out)
 }
 
 /// 校验并解析 class_data 的全部方法（direct + virtual，共用递增的 method_id 序列）。
