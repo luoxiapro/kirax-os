@@ -890,6 +890,10 @@ def build_layout_axml():
         "@color/accent",         # 15 引用颜色资源
         "style",                 # 16
         "@style/Title",          # 17 引用样式，验证 style 继承
+        "padding",               # 18 尺寸属性
+        "gravity",               # 19
+        "center",                # 20
+        "layout_height",         # 21
     ]
     pool = spool_utf16(strings)
     idx = {v: i for i, v in enumerate(strings)}
@@ -899,6 +903,10 @@ def build_layout_axml():
         for aname, kind, value in attrs:
             if kind == "ref":
                 data_type, data = 0x01, value
+            elif kind == "dim":
+                num, unit = value
+                bits = struct.unpack("<I", struct.pack("<f", num))[0] & 0xFFFFFF00
+                data_type, data = 0x05, bits | unit
             else:
                 data_type, data = 0x03, idx[value]
             body += struct.pack("<III", 0xFFFFFFFF, idx[aname], 0xFFFFFFFF)
@@ -924,7 +932,14 @@ def build_layout_axml():
     nodes += end("TextView")
     nodes += start(
         "TextView",
-        [("id", "ref", 0x7F020002), ("text", "str", "@string/app_title"), ("style", "str", "@style/Title")],
+        [
+            ("id", "ref", 0x7F020002),
+            ("text", "str", "@string/app_title"),
+            ("style", "str", "@style/Title"),
+            ("padding", "dim", (20.0, 1)),
+            ("gravity", "str", "center"),
+            ("layout_height", "dim", (120.0, 1)),
+        ],
     )
     nodes += end("TextView")
     nodes += start(

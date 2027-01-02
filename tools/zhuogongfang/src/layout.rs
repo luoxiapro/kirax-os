@@ -78,10 +78,30 @@ pub fn load_with(
                 let bg = pick("background");
                 let fg = pick("textColor");
                 let sp = pick("textSize").and_then(|v| parse_size(&v));
+                let gravity = pick("gravity").map(|v| v.to_lowercase());
+                let height = pick("layout_height").and_then(|v| parse_size(&v));
+                let padding = e
+                    .get("padding")
+                    .and_then(|v| v.as_dim())
+                    .or_else(|| pick("padding").and_then(|v| parse_size(&v)));
+                let pad_l = pick("paddingLeft").and_then(|v| parse_size(&v)).or(padding);
+                let pad_r = pick("paddingRight").and_then(|v| parse_size(&v)).or(padding);
+                let pad_t = pick("paddingTop").and_then(|v| parse_size(&v)).or(padding);
+                let pad_b = pick("paddingBottom").and_then(|v| parse_size(&v)).or(padding);
                 if std::env::var("ZGF_DEBUG_STYLE").is_ok() {
                     eprintln!("[style] {} styled={:?} bg={:?} fg={:?} sp={:?}", name, styled, bg, fg, sp);
                 }
-                let mut spec = ViewSpec { class: name.clone(), id, onclick, bg, fg, sp };
+                let mut spec = ViewSpec {
+                    class: name.clone(),
+                    id,
+                    onclick,
+                    bg,
+                    fg,
+                    sp,
+                    gravity,
+                    height,
+                    pad: [pad_l, pad_t, pad_r, pad_b],
+                };
                 if spec.id == 0 {
                     spec.id = 0;
                 }

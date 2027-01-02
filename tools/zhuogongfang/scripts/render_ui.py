@@ -138,9 +138,15 @@ def layout(node, draw, x, y, w):
         sp = node.get("sp")
         px = 30 if not sp else max(14, min(56, int(round(float(sp) * 1.875))))
         f = font(px)
-        lines = wrap(draw, text, f, w)
+        pads = node.get("pad") or [None, None, None, None]
+        dpad = [int(round(float(v) * 1.875)) if v else 0 for v in pads]
+        pad_l, pad_t, pad_r, pad_b = dpad
+        lines = wrap(draw, text, f, w - pad_l - pad_r - 20)
         lh = 48
-        box_h = lh * len(lines) + 28
+        box_h = lh * len(lines) + 28 + pad_t + pad_b
+        h_dp = node.get("h")
+        if h_dp:
+            box_h = max(box_h, int(round(float(h_dp) * 1.875)))
         draw.rounded_rectangle([x, y, x + w, y + box_h], radius=16,
                                fill=color or (255, 255, 255),
                                outline=(224, 227, 235), width=2)
@@ -151,10 +157,16 @@ def layout(node, draw, x, y, w):
                 draw._image.paste(img.resize((w, box_h)), (x, y))
             else:
                 tile_into(draw._image, img, [x, y, x + w, y + box_h])
-        ty_ = y + 14 + pt
+        ty_ = y + 14 + pt + pad_t
         fill = hex_rgb(node.get("fg")) or ((255, 255, 255) if img is not None else DARK)
+        g = (node.get("gravity") or "").lower()
         for ln in lines:
-            draw.text((x + 20 + pl, ty_), ln, font=f, fill=fill)
+            tx = x + 20 + pl + pad_l
+            if "center" in g:
+                tx = x + (w - int(draw.textlength(ln, font=f))) // 2
+            elif "right" in g or "end" in g:
+                tx = x + w - int(draw.textlength(ln, font=f)) - 20 - pr - pad_r
+            draw.text((tx, ty_), ln, font=f, fill=fill)
             ty_ += lh
         return y + box_h + 18
     if ty in ("LinearLayout", "FrameLayout", "RelativeLayout"):

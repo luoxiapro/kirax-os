@@ -8,6 +8,8 @@ pub enum Value {
     Int(i32),
     Bool(bool),
     Ref(u32),
+    /// 尺寸：数值 + 单位（0 px / 1 dip / 2 sp / 3 pt / 4 in / 5 mm）
+    Dim(f32, u8),
     Null,
 }
 
@@ -18,12 +20,21 @@ impl Value {
             Value::Int(i) => i.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Ref(r) => format!("@0x{:08x}", r),
+            Value::Dim(f, u) => format!("{}{}", f, ["px", "dip", "sp", "pt", "in", "mm"][*u as usize % 6]),
             Value::Null => String::new(),
+        }
+    }
+    /// 尺寸值取数值部分（不限单位），非尺寸返回 None
+    pub fn as_dim(&self) -> Option<f32> {
+        match self {
+            Value::Dim(f, _) => Some(*f),
+            _ => None,
         }
     }
     pub fn as_i32(&self) -> Option<i32> {
         match self {
             Value::Int(i) => Some(*i),
+            Value::Dim(f, _) => Some(*f as i32),
             Value::Str(s) => s.parse().ok(),
             _ => None,
         }
@@ -165,6 +176,8 @@ pub fn walk<F: FnMut(Node)>(bytes: &[u8], mut f: F) -> Result<(), String> {
                             0x10 | 0x11 => Value::Int(data as i32),
                             0x12 => Value::Bool(data != 0),
                             0x01 => Value::Ref(data),
+                            0x05 => Value::Dim(f32::from_bits(data & 0xFFFF_FF00), (data & 0xFF) as u8),
+                            0x04 => Value::Int(f32::from_bits(data) as i32),
                             _ => Value::Null,
                         }
                     };

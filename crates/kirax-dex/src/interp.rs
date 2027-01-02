@@ -64,6 +64,12 @@ pub struct Obj {
     pub fg: Option<String>,
     /// 字号（sp）；None 用默认
     pub sp: Option<f32>,
+    /// 对齐方式（center / center_horizontal / right）
+    pub gravity: Option<String>,
+    /// 固定高度（dp），None 按内容
+    pub height: Option<f32>,
+    /// 内边距 [左 上 右 下]（dp）
+    pub pad: [Option<f32>; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -93,11 +99,27 @@ pub struct ViewSpec {
     pub fg: Option<String>,
     /// 字号（sp）；None 用默认
     pub sp: Option<f32>,
+    /// 对齐方式（center / center_horizontal / right）
+    pub gravity: Option<String>,
+    /// 固定高度（dp），None 按内容
+    pub height: Option<f32>,
+    /// 内边距 [左 上 右 下]（dp）
+    pub pad: [Option<f32>; 4],
 }
 
 impl ViewSpec {
     pub fn new(class: &str) -> Self {
-        ViewSpec { class: String::from(class), id: 0, onclick: None, bg: None, fg: None, sp: None }
+        ViewSpec {
+            class: String::from(class),
+            id: 0,
+            onclick: None,
+            bg: None,
+            fg: None,
+            sp: None,
+            gravity: None,
+            height: None,
+            pad: [None, None, None, None],
+        }
     }
     pub fn with_id(mut self, id: u32) -> Self {
         self.id = id;
@@ -212,6 +234,9 @@ impl<'a> Interp<'a> {
                     o.bg = spec.bg.clone();
                     o.fg = spec.fg.clone();
                     o.sp = spec.sp;
+                    o.gravity = spec.gravity.clone();
+                    o.height = spec.height;
+                    o.pad = spec.pad;
                 }
                 let mut handles = Vec::with_capacity(kids.len());
                 for k in kids {
@@ -230,6 +255,9 @@ impl<'a> Interp<'a> {
                     o.bg = spec.bg.clone();
                     o.fg = spec.fg.clone();
                     o.sp = spec.sp;
+                    o.gravity = spec.gravity.clone();
+                    o.height = spec.height;
+                    o.pad = spec.pad;
                 }
                 if let Some(t) = text {
                     if let Some(o) = self.objects.get_mut(h as usize - 1) {
@@ -1277,6 +1305,9 @@ impl<'a> Interp<'a> {
             bg: None,
             fg: None,
             sp: None,
+            gravity: None,
+            height: None,
+            pad: [None, None, None, None],
         });
         Ok(self.objects.len() as u32)
     }
@@ -1383,7 +1414,7 @@ impl<'a> Interp<'a> {
     }
 
     fn alloc_obj(&mut self, class: String) -> u32 {
-        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None, children: Vec::new(), bg: None, fg: None, sp: None });
+        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None, children: Vec::new(), bg: None, fg: None, sp: None, gravity: None, height: None, pad: [None, None, None, None] });
         self.objects.len() as u32
     }
 
@@ -1391,7 +1422,7 @@ impl<'a> Interp<'a> {
         let keep = s.clone();
         let mut f = BTreeMap::new();
         f.insert(0, str_hash(&s));
-        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep), children: Vec::new(), bg: None, fg: None, sp: None });
+        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep), children: Vec::new(), bg: None, fg: None, sp: None, gravity: None, height: None, pad: [None, None, None, None] });
         self.objects.len() as u32
     }
 
@@ -1790,6 +1821,25 @@ impl<'a> Interp<'a> {
             Some(v) => out.push_str(&alloc::format!(",\"sp\":{}", v)),
             None => out.push_str(",\"sp\":null"),
         }
+        match o.gravity.as_deref() {
+            Some(g) => out.push_str(&alloc::format!(",\"gravity\":\"{}\"", json_escape(g))),
+            None => out.push_str(",\"gravity\":null"),
+        }
+        match o.height {
+            Some(v) => out.push_str(&alloc::format!(",\"h\":{}", v)),
+            None => out.push_str(",\"h\":null"),
+        }
+        out.push_str(",\"pad\":[");
+        for (i, v) in o.pad.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            match v {
+                Some(x) => out.push_str(&alloc::format!("{}", x)),
+                None => out.push_str("null"),
+            }
+        }
+        out.push(']');
         out.push_str(",\"children\":[");
         for (i, c) in o.children.iter().enumerate() {
             if i > 0 {

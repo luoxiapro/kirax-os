@@ -203,3 +203,13 @@ fn style_bag_supplies_defaults() {
     assert!(json.contains("\"sp\":18"), "样式字号应生效: {}", json);
     assert_eq!(json.matches("\"fg\":\"#ffe8b04b\"").count(), 2, "两个文本都应为金色: {}", json);
 }
+
+#[test]
+fn layout_padding_and_gravity_reach_tree() {
+    // padding=20dp / gravity=center / layout_height=120dp 都要进视图树
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
+    assert!(json.contains("\"gravity\":\"center\""), "对齐方式应进树: {}", json);
+    assert!(json.contains("\"h\":120"), "固定高度应进树: {}", json);
+    assert!(json.contains("\"pad\":[20,20,20,20]"), "内边距应进树: {}", json);
+}
