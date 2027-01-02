@@ -67,6 +67,18 @@ def bg_of(node):
     return None, None
 
 
+def hex_rgb(s):
+    """#aarrggbb → (r, g, b)，解析失败返回 None"""
+    if not s or not s.startswith("#"):
+        return None
+    h = s[1:]
+    try:
+        v = int(h, 16)
+    except ValueError:
+        return None
+    return (v >> 16 & 255, v >> 8 & 255, v & 255)
+
+
 def tile_into(base, img, box, pad=2):
     """把 drawable 放大后平铺进矩形（box = [x0, y0, x1, y1]）"""
     x0, y0, x1, y1 = box
@@ -98,8 +110,8 @@ def layout(node, draw, x, y, w):
         if img is not None:
             tile_into(draw._image, img, [x, y, x + w, y + box_h])
         ty_ = y + 14
+        fill = hex_rgb(node.get("fg")) or ((255, 255, 255) if img is not None else DARK)
         for ln in lines:
-            fill = (255, 255, 255) if img is not None else DARK
             draw.text((x + 20, ty_), ln, font=f, fill=fill)
             ty_ += lh
         return y + box_h + 18

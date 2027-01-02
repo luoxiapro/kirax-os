@@ -60,6 +60,8 @@ pub struct Obj {
     pub children: Vec<u32>,
     /// 控件背景描述串（宿主给的，渲染用）
     pub bg: Option<String>,
+    /// 文字颜色描述串（宿主给的，渲染用）
+    pub fg: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,11 +87,13 @@ pub struct ViewSpec {
     pub onclick: Option<String>,
     /// 背景：宿主解析后的描述串（"#aarrggbb" 或 "png:<hex>"），空表示无
     pub bg: Option<String>,
+    /// 文字颜色：宿主解析后的 "#aarrggbb"，空表示默认
+    pub fg: Option<String>,
 }
 
 impl ViewSpec {
     pub fn new(class: &str) -> Self {
-        ViewSpec { class: String::from(class), id: 0, onclick: None, bg: None }
+        ViewSpec { class: String::from(class), id: 0, onclick: None, bg: None, fg: None }
     }
     pub fn with_id(mut self, id: u32) -> Self {
         self.id = id;
@@ -200,10 +204,9 @@ impl<'a> Interp<'a> {
                 let cls = alloc::format!("Landroid/widget/{};", spec.class);
                 let h = self.alloc_obj(cls);
                 self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone(), listener: 0 });
-                if let Some(b) = &spec.bg {
-                    if let Some(o) = self.objects.get_mut(h as usize - 1) {
-                        o.bg = Some(b.clone());
-                    }
+                if let Some(o) = self.objects.get_mut(h as usize - 1) {
+                    o.bg = spec.bg.clone();
+                    o.fg = spec.fg.clone();
                 }
                 let mut handles = Vec::with_capacity(kids.len());
                 for k in kids {
@@ -218,10 +221,9 @@ impl<'a> Interp<'a> {
                 let cls = alloc::format!("Landroid/widget/{};", spec.class);
                 let h = self.alloc_obj(cls);
                 self.views.insert(h, ViewMeta { id: spec.id, onclick: spec.onclick.clone(), listener: 0 });
-                if let Some(b) = &spec.bg {
-                    if let Some(o) = self.objects.get_mut(h as usize - 1) {
-                        o.bg = Some(b.clone());
-                    }
+                if let Some(o) = self.objects.get_mut(h as usize - 1) {
+                    o.bg = spec.bg.clone();
+                    o.fg = spec.fg.clone();
                 }
                 if let Some(t) = text {
                     if let Some(o) = self.objects.get_mut(h as usize - 1) {
@@ -1267,6 +1269,7 @@ impl<'a> Interp<'a> {
             text: None,
             children: Vec::new(),
             bg: None,
+            fg: None,
         });
         Ok(self.objects.len() as u32)
     }
@@ -1373,7 +1376,7 @@ impl<'a> Interp<'a> {
     }
 
     fn alloc_obj(&mut self, class: String) -> u32 {
-        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None, children: Vec::new(), bg: None });
+        self.objects.push(Obj { class, fields: BTreeMap::new(), arr: None, elem_slots: 1, text: None, children: Vec::new(), bg: None, fg: None });
         self.objects.len() as u32
     }
 
@@ -1381,7 +1384,7 @@ impl<'a> Interp<'a> {
         let keep = s.clone();
         let mut f = BTreeMap::new();
         f.insert(0, str_hash(&s));
-        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep), children: Vec::new(), bg: None });
+        self.objects.push(Obj { class: String::from("Ljava/lang/String;"), fields: f, arr: None, elem_slots: 1, text: Some(keep), children: Vec::new(), bg: None, fg: None });
         self.objects.len() as u32
     }
 
@@ -1771,6 +1774,10 @@ impl<'a> Interp<'a> {
         match o.bg.as_deref() {
             Some(b) => out.push_str(&alloc::format!(",\"bg\":\"{}\"", json_escape(b))),
             None => out.push_str(",\"bg\":null"),
+        }
+        match o.fg.as_deref() {
+            Some(c) => out.push_str(&alloc::format!(",\"fg\":\"{}\"", json_escape(c))),
+            None => out.push_str(",\"fg\":null"),
         }
         out.push_str(",\"children\":[");
         for (i, c) in o.children.iter().enumerate() {

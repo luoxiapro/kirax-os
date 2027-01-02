@@ -307,6 +307,20 @@ pub fn layout_resolver(
                         }
                     });
                 }
+                if let Some(node) = n.as_mut() {
+                    crate::layout::resolve_fg(node, &|raw: &str| {
+                        let id = if let Some(body) = raw.trim_start_matches('@').strip_prefix("0x") {
+                            u32::from_str_radix(body, 16).ok()
+                        } else {
+                            let (ty, key) = raw.trim_start_matches('@').split_once('/')?;
+                            crate::arsc::find_named(&table, ty, key)
+                        }?;
+                        match crate::arsc::resolve_value(&table, id)? {
+                            crate::arsc::Val::Color(c) => Some(format!("#{:08x}", c)),
+                            _ => None,
+                        }
+                    });
+                }
                 if dbg {
                     eprintln!("[arsc] inflate {} -> {}", path, if n.is_some() { "ok" } else { "空" });
                 }

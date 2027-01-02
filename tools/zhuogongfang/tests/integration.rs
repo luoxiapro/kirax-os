@@ -170,3 +170,11 @@ fn drawable_background_reaches_view_tree() {
     let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
     assert!(json.contains("\"bg\":\"png:89504e47"), "视图树里应带背景图: {}", json);
 }
+
+#[test]
+fn color_resource_reaches_text() {
+    // android:textColor="@color/accent" → fg:"#ffe8b04b"
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
+    assert!(json.contains("\"fg\":\"#ffe8b04b\""), "文字颜色应解出: {}", json);
+}
