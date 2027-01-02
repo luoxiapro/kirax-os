@@ -885,7 +885,7 @@ def build_layout_axml():
         "点我",                  # 10
         "onBtnClick",            # 11
         "background",            # 12
-        "@drawable/btn",         # 13 引用 drawable，验证背景解析
+        "@drawable/btn",         # 13 引用 9-patch 背景
         "textColor",             # 14
         "@color/accent",         # 15 引用颜色资源
         "style",                 # 16
@@ -946,9 +946,9 @@ def build_layout_axml():
 def build_arsc():
     """resources.arsc：一个包（0x7f）、一个 layout 条目指向 res/layout/main.xml"""
     PKG_ID = 0x7F
-    global_pool = spool_utf8(["res/layout/main.xml", "KiraX 启动页", "res/drawable-x/btn.png"])
+    global_pool = spool_utf8(["res/layout/main.xml", "KiraX 启动页", "res/drawable-x/btn.9.png"])
     type_pool = spool_utf8(["layout", "array", "string", "drawable", "color", "style"])
-    key_pool = spool_utf8(["main", "numbers", "app_title", "btn", "accent", "Title"])
+    key_pool = spool_utf8(["main", "numbers", "app_title", "btn", "accent", "Title", "btn9"])
 
     # typeSpec：id=1，entryCount=1，flags[0]=0
     spec = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 1, 0, 0, 1) + struct.pack("<I", 0)
@@ -998,6 +998,8 @@ def build_arsc():
 
     # 第五个类型 color：accent = #ffe8b04b（ARGB）
     spec5 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 5, 0, 0, 1) + struct.pack("<I", 0)
+
+
     entry5 = struct.pack("<HHI", 8, 0, 4) + struct.pack("<HBBI", 8, 0, 0x1C, 0xFFE8B04B)
     type_size5 = hsize + 4 + len(entry5)
     type_chunk5 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size5, 5, 0, 0, 1, hsize + 4)
@@ -1041,6 +1043,42 @@ def build_png(w=8, h=8, rgb=(28, 42, 66)):
             + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
+def build_png9(w=12, h=12, rgb=(28, 42, 66)):
+    """9-patch：1px 黑边标记可拉伸段（左边/上边）与内容区（右边/下边）"""
+    import zlib
+    rows = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            if x == 0 or y == 0 or x == w - 1 or y == h - 1:
+                row.append((0, 0, 0))
+            else:
+                row.append(rgb)
+        rows.append(row)
+    # 上边可拉伸段 1..w-2
+    for x in range(1, w - 1):
+        rows[0][x] = (0, 0, 0)
+    # 左边可拉伸段 1..h-2
+    for y in range(1, h - 1):
+        rows[y][0] = (0, 0, 0)
+    # 下边内容区 3..w-3，右边内容区 3..h-3
+    for x in range(3, w - 3):
+        rows[h - 1][x] = (0, 0, 0)
+    for y in range(3, h - 3):
+        rows[y][w - 1] = (0, 0, 0)
+    raw = b""
+    for row in rows:
+        raw += b"\x00" + b"".join(bytes(c) for c in row)
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
 def main():
     dex, m_idx, s = build_dex()
     axml = build_axml()
@@ -1049,7 +1087,7 @@ def main():
         z.writestr("AndroidManifest.xml", axml)
         z.writestr("classes.dex", dex)
         z.writestr("res/layout/main.xml", build_layout_axml())
-        z.writestr("res/drawable-x/btn.png", build_png())
+        z.writestr("res/drawable-x/btn.9.png", build_png9())
         z.writestr("resources.arsc", build_arsc())
     print("wrote", os.path.abspath(OUT), os.path.getsize(OUT), "bytes")
     print("methods:", {k: v for k, v in m_idx.items()})

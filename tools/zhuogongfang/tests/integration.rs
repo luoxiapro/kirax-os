@@ -155,7 +155,7 @@ fn drawable_entry_points_to_file() {
     let v = arsc::resolve_value(&table, 0x7f04_0000).expect("drawable/btn 应存在");
     match v {
         arsc::Val::Str(p) => {
-            assert_eq!(p, "res/drawable-x/btn.png");
+            assert_eq!(p, "res/drawable-x/btn.9.png");
             let bytes = zip.read_name(&p).unwrap();
             assert!(bytes.starts_with(b"\x89PNG"), "应是 PNG");
         }
@@ -168,7 +168,23 @@ fn drawable_background_reaches_view_tree() {
     // Button 的 android:background="@drawable/btn" 应解成 png:<hex>，供渲染器铺图
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
     let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
-    assert!(json.contains("\"bg\":\"png:89504e47"), "视图树里应带背景图: {}", json);
+    assert!(json.contains("\"bg\":\"png9:89504e47"), "视图树里应带 9-patch 背景: {}", json);
+}
+
+#[test]
+fn nine_patch_named_drawable_is_marked() {
+    // 文件名 .9.png 的 drawable 走 png9 通道，交给渲染器剥标记边
+    use zhuogongfang::arsc;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let (zip, _) = run::open_apk(dir.join("hello.apk").to_str().unwrap()).unwrap();
+    let table = arsc::parse(&zip.read_name("resources.arsc").unwrap()).unwrap();
+    match arsc::resolve_value(&table, 0x7f04_0000).unwrap() {
+        arsc::Val::Str(p) => {
+            assert!(p.ends_with(".9.png"), "应是 9-patch 文件名: {}", p);
+            assert!(zip.read_name(&p).unwrap().len() > 60);
+        }
+        other => panic!("应是文件路径，实际 {:?}", other),
+    }
 }
 
 #[test]

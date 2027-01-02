@@ -57,6 +57,16 @@ def bg_of(node):
         if len(h) == 8:
             return (v >> 16 & 255, v >> 8 & 255, v & 255), None
         return (v >> 16 & 255, v >> 8 & 255, v & 255), None
+    if bg.startswith("png9:"):
+        import io
+        raw = bytes.fromhex(bg[5:])
+        try:
+            im = Image.open(io.BytesIO(raw)).convert("RGBA")
+        except Exception:
+            return None, None
+        inner, pads = strip_nine(im)
+        inner.info["nine_pad"] = pads
+        return None, inner
     if bg.startswith("png:"):
         import io
         raw = bytes.fromhex(bg[4:])
@@ -65,6 +75,31 @@ def bg_of(node):
         except Exception:
             return None, None
     return None, None
+
+
+def is_marker(px):
+    r, g, b, a = px
+    return a == 0 or (r == 0 and g == 0 and b == 0)
+
+
+def strip_nine(im):
+    """去掉 1 像素标记边，按 bottom/right 的 content 段算出内边距"""
+    w, h = im.size
+    if w < 3 or h < 3:
+        return im, (0, 0, 0, 0)
+    px = im.load()
+    edge = [px[x, 0] for x in range(w)] + [px[x, h - 1] for x in range(w)]
+    edge += [px[0, y] for y in range(h)] + [px[w - 1, y] for y in range(h)]
+    if not any(is_marker(v) for v in edge):
+        return im, (0, 0, 0, 0)
+    bottom = [x for x in range(1, w - 1) if is_marker(px[x, h - 1])]
+    right = [y for y in range(1, h - 1) if is_marker(px[w - 1, y])]
+    inner = im.crop((1, 1, w - 1, h - 1))
+    pad_l = max(0, min(bottom) - 1) if bottom else 0
+    pad_r = max(0, w - 2 - max(bottom)) if bottom else 0
+    pad_t = max(0, min(right) - 1) if right else 0
+    pad_b = max(0, h - 2 - max(right)) if right else 0
+    return inner, (pad_l, pad_t, pad_r, pad_b)
 
 
 def hex_rgb(s):
@@ -109,12 +144,17 @@ def layout(node, draw, x, y, w):
         draw.rounded_rectangle([x, y, x + w, y + box_h], radius=16,
                                fill=color or (255, 255, 255),
                                outline=(224, 227, 235), width=2)
+        pl = pt = pr = pb = 0
         if img is not None:
-            tile_into(draw._image, img, [x, y, x + w, y + box_h])
-        ty_ = y + 14
+            pl, pt, pr, pb = img.info.get("nine_pad", (0, 0, 0, 0))
+            if any((pl, pt, pr, pb)):
+                draw._image.paste(img.resize((w, box_h)), (x, y))
+            else:
+                tile_into(draw._image, img, [x, y, x + w, y + box_h])
+        ty_ = y + 14 + pt
         fill = hex_rgb(node.get("fg")) or ((255, 255, 255) if img is not None else DARK)
         for ln in lines:
-            draw.text((x + 20, ty_), ln, font=f, fill=fill)
+            draw.text((x + 20 + pl, ty_), ln, font=f, fill=fill)
             ty_ += lh
         return y + box_h + 18
     if ty in ("LinearLayout", "FrameLayout", "RelativeLayout"):

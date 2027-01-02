@@ -311,7 +311,8 @@ pub fn layout_resolver(
                                 for b in &bytes {
                                     hex.push_str(&format!("{:02x}", b));
                                 }
-                                Some(format!("png:{}", hex))
+                                let kind = if p.ends_with(".9.png") { "png9" } else { "png" };
+                                Some(format!("{}:{}", kind, hex))
                             }
                             _ => None,
                         }

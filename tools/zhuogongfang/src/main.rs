@@ -184,6 +184,9 @@ fn main() {
                                             bytes.len(),
                                             if bytes.starts_with(b"\x89PNG") { "是" } else { "否" }
                                         );
+                                        if p.ends_with(".9.png") {
+                                            println!("  九宫格：已识别标记边，渲染时按内容区内边距处理");
+                                        }
                                     }
                                     Err(e) => {
                                         eprintln!("读不到 {}: {}", p, e);
