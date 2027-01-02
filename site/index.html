@@ -559,6 +559,9 @@
     { t: "  7  (classes2.dex 里 helper*2+1)", c: "ok" },
     { t: "$ zgf res hello.apk", c: "p" },
     { t: "  #0x7f020000  array/numbers = bag(2 项)", c: "o" },
+    { t: "  #0x7f030000  string/app_title = KiraX 启动页", c: "o" },
+    { t: "$ zgf drawable hello.apk --id 0x7f040000", c: "p" },
+    { t: "  res/drawable-x/btn.png -> 74 字节，PNG 签名 是", c: "ok" },
     { t: "$ zgf inspect Studio.apk", c: "p" },
     { t: "  257909 条指令 / 0 条未实现", c: "ok" }
   ];
