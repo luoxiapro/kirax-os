@@ -100,6 +100,26 @@ pub fn render(node: &UiNode, depth: usize, out: &mut Vec<String>) {
     }
 }
 
+/// 递归把文本里以 '@' 开头的资源引用换成真实文本
+pub fn resolve_texts(node: &mut UiNode, f: &dyn Fn(&str) -> Option<String>) {
+    match node {
+        UiNode::Text(_, text) => {
+            if let Some(t) = text {
+                if t.starts_with('@') {
+                    if let Some(v) = f(t) {
+                        *t = v;
+                    }
+                }
+            }
+        }
+        UiNode::Container(_, kids) => {
+            for k in kids {
+                resolve_texts(k, f);
+            }
+        }
+    }
+}
+
 fn parse_ref(s: &str) -> Option<u32> {
     let t = s.trim().trim_start_matches("@0x").trim_start_matches("@");
     u32::from_str_radix(t, 16).ok()

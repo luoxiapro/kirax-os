@@ -136,3 +136,29 @@ fn arsc_bag_entry_parsed() {
         other => panic!("应是 bag，实际 {:?}", other),
     }
 }
+
+#[test]
+fn string_ref_resolved_in_layout() {
+    // 布局里 android:text="@string/app_title"，inflate 后应变成真实文本
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
+    assert!(json.contains("KiraX 启动页"), "json={}", json);
+    assert!(!json.contains("@string/app_title"), "不应残留引用: {}", json);
+}
+
+#[test]
+fn drawable_entry_points_to_file() {
+    use zhuogongfang::arsc;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let (zip, _) = run::open_apk(dir.join("hello.apk").to_str().unwrap()).unwrap();
+    let table = arsc::parse(&zip.read_name("resources.arsc").unwrap()).unwrap();
+    let v = arsc::resolve_value(&table, 0x7f04_0000).expect("drawable/btn 应存在");
+    match v {
+        arsc::Val::Str(p) => {
+            assert_eq!(p, "res/drawable-x/btn.png");
+            let bytes = zip.read_name(&p).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG"), "应是 PNG");
+        }
+        other => panic!("应是文件路径，实际 {:?}", other),
+    }
+}

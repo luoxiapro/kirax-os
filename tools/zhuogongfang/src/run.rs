@@ -270,7 +270,17 @@ pub fn layout_resolver(
             }
         };
         match crate::layout::load(&bytes) {
-            Ok(n) => {
+            Ok(mut n) => {
+                // 布局里 android:text="@string/x" 这类引用，真去资源表里解成文本
+                if let Some(node) = n.as_mut() {
+                    crate::layout::resolve_texts(node, &|t: &str| {
+                        let v = crate::arsc::resolve_text(&table, t);
+                        if dbg && v.is_some() {
+                            eprintln!("[arsc] 文本 {} -> {:?}", t, v);
+                        }
+                        v
+                    });
+                }
                 if dbg {
                     eprintln!("[arsc] inflate {} -> {}", path, if n.is_some() { "ok" } else { "空" });
                 }

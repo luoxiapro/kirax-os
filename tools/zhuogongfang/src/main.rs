@@ -19,6 +19,7 @@ fn usage() {
     println!("  zgf launch <app.apk> --activity C      走 onCreate / onResume 生命周期");
     println!("  zgf dex <app.apk>                     列出 classes*.dex 及各自类/方法数");
     println!("  zgf res <app.apk> [--id 0x7f020000]   列出资源表条目（含 bag 多值资源）");
+    println!("  zgf drawable <app.apk> --id R -o f.png 取出 drawable 文件型资源");
     println!("  zgf click <app.apk> --activity C --id 0x7f020003");
     println!("                                         按资源 id 点控件，执行 XML 上的 onClick");
     println!("                                         在解释器里真正执行该方法");
@@ -130,6 +131,75 @@ fn main() {
                                 println!("  #{:#010x}  {}/{} = {}", k, e.type_name, e.key, e.value.as_str());
                             }
                         }
+                        Err(e) => {
+                            eprintln!("资源表解析失败: {}", e);
+                            std::process::exit(1);
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("没有 resources.arsc: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("解析失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "drawable" => {
+            // 把 drawable/文件型资源从 APK 里取出来落盘（不解码，交给渲染器）
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            let id = args
+                .iter()
+                .position(|a| a == "--id")
+                .and_then(|i| args.get(i + 1))
+                .map(|v| parse_num(v))
+                .unwrap_or(0x7f04_0000);
+            let out = args
+                .iter()
+                .position(|a| a == "-o" || a == "--out")
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+                .unwrap_or_else(|| format!("drawable-{:#010x}.bin", id));
+            match run::open_apk(apk) {
+                Ok((zip, _)) => match zip.read_name("resources.arsc") {
+                    Ok(raw) => match arsc::parse(&raw) {
+                        Ok(table) => match arsc::resolve_value(&table, id) {
+                            Some(arsc::Val::Str(p)) if p.starts_with("res/") => {
+                                match zip.read_name(&p) {
+                                    Ok(bytes) => {
+                                        if let Err(e) = std::fs::write(&out, &bytes) {
+                                            eprintln!("写不了 {}: {}", out, e);
+                                            std::process::exit(1);
+                                        }
+                                        println!(
+                                            "#{:#010x} {} -> {}（{} 字节，PNG 签名 {}）",
+                                            id,
+                                            p,
+                                            out,
+                                            bytes.len(),
+                                            if bytes.starts_with(b"\x89PNG") { "是" } else { "否" }
+                                        );
+                                    }
+                                    Err(e) => {
+                                        eprintln!("读不到 {}: {}", p, e);
+                                        std::process::exit(1);
+                                    }
+                                }
+                            }
+                            Some(arsc::Val::Color(c)) => {
+                                println!("#{:#010x} 是颜色 #{:08x}，无需取文件", id, c);
+                            }
+                            Some(v) => println!("#{:#010x} 不是文件型资源：{}", id, v.as_str()),
+                            None => {
+                                eprintln!("资源 #{:#010x} 不存在", id);
+                                std::process::exit(1);
+                            }
+                        },
                         Err(e) => {
                             eprintln!("资源表解析失败: {}", e);
                             std::process::exit(1);

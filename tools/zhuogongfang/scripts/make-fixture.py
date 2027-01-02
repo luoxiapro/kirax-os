@@ -881,7 +881,7 @@ def build_layout_axml():
         "orientation",           # 6
         "vertical",              # 7
         "KiraX 2027 桌面",       # 8
-        "卓工坊 runtime v0.3",   # 9
+        "@string/app_title",     # 9 走资源表引用，验证 @string 解析
         "点我",                  # 10
         "onBtnClick",            # 11
     ]
@@ -909,7 +909,7 @@ def build_layout_axml():
     nodes += start("LinearLayout", [("orientation", "str", "vertical")])
     nodes += start("TextView", [("id", "ref", 0x7F020001), ("text", "str", "KiraX 2027 桌面")])
     nodes += end("TextView")
-    nodes += start("TextView", [("id", "ref", 0x7F020002), ("text", "str", "卓工坊 runtime v0.3")])
+    nodes += start("TextView", [("id", "ref", 0x7F020002), ("text", "str", "@string/app_title")])
     nodes += end("TextView")
     nodes += start(
         "Button",
@@ -925,9 +925,9 @@ def build_layout_axml():
 def build_arsc():
     """resources.arsc：一个包（0x7f）、一个 layout 条目指向 res/layout/main.xml"""
     PKG_ID = 0x7F
-    global_pool = spool_utf8(["res/layout/main.xml"])
-    type_pool = spool_utf8(["layout", "array"])
-    key_pool = spool_utf8(["main", "numbers"])
+    global_pool = spool_utf8(["res/layout/main.xml", "KiraX 启动页", "res/drawable-x/btn.png"])
+    type_pool = spool_utf8(["layout", "array", "string", "drawable"])
+    key_pool = spool_utf8(["main", "numbers", "app_title", "btn"])
 
     # typeSpec：id=1，entryCount=1，flags[0]=0
     spec = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 1, 0, 0, 1) + struct.pack("<I", 0)
@@ -960,16 +960,46 @@ def build_arsc():
     type_chunk2 = struct.pack("<HHIBBHII", 0x0201, hsize2, type_size2, 2, 0, 0, 1, entries_start2)
     type_chunk2 += config + struct.pack("<I", 0) + entry2
 
-    pkg_body = type_pool + key_pool + spec + type_chunk + spec2 + type_chunk2
+    # 第三个类型 string：app_title = "KiraX 启动页"（字符串池索引 1）
+    spec3 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 3, 0, 0, 1) + struct.pack("<I", 0)
+    entries_start3 = hsize + 4
+    entry3 = struct.pack("<HHI", 8, 0, 2) + struct.pack("<HBBI", 8, 0, 0x03, 1)
+    type_size3 = entries_start3 + len(entry3)
+    type_chunk3 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size3, 3, 0, 0, 1, entries_start3)
+    type_chunk3 += config + struct.pack("<I", 0) + entry3
+
+    # 第四个类型 drawable：btn -> res/drawable-x/btn.png（字符串池索引 2）
+    spec4 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 4, 0, 0, 1) + struct.pack("<I", 0)
+    entry4 = struct.pack("<HHI", 8, 0, 3) + struct.pack("<HBBI", 8, 0, 0x03, 2)
+    type_size4 = hsize + 4 + len(entry4)
+    type_chunk4 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size4, 4, 0, 0, 1, hsize + 4)
+    type_chunk4 += config + struct.pack("<I", 0) + entry4
+
+    pkg_body = (type_pool + key_pool + spec + type_chunk + spec2 + type_chunk2
+                + spec3 + type_chunk3 + spec4 + type_chunk4)
     pkg_hsize = 288
     pkg_size = pkg_hsize + len(pkg_body)
     pkg = struct.pack("<HHII", 0x0200, pkg_hsize, pkg_size, PKG_ID)
     pkg += "com.zgf.demo".encode("utf-16-le").ljust(256, b"\x00")
-    pkg += struct.pack("<IIIII", 288, 2, 288 + len(type_pool), 2, 0)
+    pkg += struct.pack("<IIIII", 288, 4, 288 + len(type_pool), 4, 0)
     pkg += pkg_body
 
     body = global_pool + pkg
     return struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
+
+
+def build_png(w=8, h=8, rgb=(28, 42, 66)):
+    """标准库手写一张纯色 PNG，用来验证 drawable 资源能被取出"""
+    import zlib
+    raw = b""
+    for _ in range(h):
+        raw += b"\x00" + bytes(rgb) * w
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
 def main():
@@ -980,6 +1010,7 @@ def main():
         z.writestr("AndroidManifest.xml", axml)
         z.writestr("classes.dex", dex)
         z.writestr("res/layout/main.xml", build_layout_axml())
+        z.writestr("res/drawable-x/btn.png", build_png())
         z.writestr("resources.arsc", build_arsc())
     print("wrote", os.path.abspath(OUT), os.path.getsize(OUT), "bytes")
     print("methods:", {k: v for k, v in m_idx.items()})

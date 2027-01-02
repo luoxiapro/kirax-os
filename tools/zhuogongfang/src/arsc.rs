@@ -74,6 +74,40 @@ fn conv(data_type: u8, data: u32, global: &[String]) -> Val {
     }
 }
 
+/// 顺着引用（Val::Ref）一路解到最终值，最多 8 层，防止环
+pub fn resolve_value(table: &HashMap<u32, Entry>, id: u32) -> Option<Val> {
+    let mut cur = id;
+    for _ in 0..8 {
+        let e = table.get(&cur)?;
+        match &e.value {
+            Val::Ref(next) => cur = *next,
+            v => return Some(v.clone()),
+        }
+    }
+    table.get(&cur).map(|e| e.value.clone())
+}
+
+/// 按 (类型, 名称) 找条目，例如 "string/app_title"
+pub fn find_named(table: &HashMap<u32, Entry>, type_name: &str, key: &str) -> Option<u32> {
+    table
+        .iter()
+        .find(|(_, e)| e.type_name == type_name && e.key == key)
+        .map(|(id, _)| *id)
+}
+
+/// 把布局里的 "@string/x"、"@0x7f030000" 解析成最终文本；解析不了返回 None
+pub fn resolve_text(table: &HashMap<u32, Entry>, raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let body = t.strip_prefix('@')?;
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        let id = u32::from_str_radix(hex, 16).ok()?;
+        return resolve_value(table, id).map(|v| v.as_str());
+    }
+    let (ty, key) = body.split_once('/')?;
+    let id = find_named(table, ty, key)?;
+    resolve_value(table, id).map(|v| v.as_str())
+}
+
 fn u16_at(b: &[u8], o: usize) -> Result<u16, String> {
     if o + 2 > b.len() {
         return Err(format!("越界读 u16 @{}", o));
