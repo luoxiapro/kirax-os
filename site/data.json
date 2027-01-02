@@ -1,317 +1,267 @@
 {
-  "site": {
-    "title": "KiraX OS",
-    "domain": "kirax.space",
-    "tagline": "自研内核，自研运行时。从引导扇区到应用界面，每一行都自己写。",
-    "summary": "KiraX OS 是一套从内核、设备驱动、图形输出到 DEX 运行时全部自研的操作系统。它不基于 Linux，不套壳 Android，也不复用任何现成运行时：启动路径、内存管理、中断处理与字节码执行器均由本项目独立实现。",
-    "version": "1.0.12",
-    "build": "2027-01-02",
-    "commit": "cf37218",
-    "repository": "https://github.com/luoxiapro/kirax-os",
-    "license_note": "本项目不含 Android 源码、不含 Linux 内核代码，运行 APK 依赖自研解释器而非 AOSP 运行时。"
-  },
-  "metrics": [
-    {
-      "value": 257909,
-      "unit": "条",
-      "label": "Studio APK 指令全量解码",
-      "note": "18.1 MB 安装包，0 条未实现 opcode"
+    "site": {
+        "title": "KiraX OS",
+        "domain": "kirax.space",
+        "tagline": "自研内核，自研运行时。从引导扇区到应用界面，每一行都自己写。",
+        "summary": "KiraX OS 是一套从内核、设备驱动、图形输出到 DEX 运行时全部自研的操作系统。它不基于 Linux，不套壳 Android，也不复用任何现成运行时：启动路径、内存管理、中断处理与字节码执行器均由本项目独立实现。",
+        "version": "1.0.12",
+        "build": "2027-01-02",
+        "commit": "cf37218",
+        "repository": "https://github.com/luoxiapro/kirax-os",
+        "license_note": "本项目不含 Android 源码、不含 Linux 内核代码，运行 APK 依赖自研解释器而非 AOSP 运行时。"
     },
-    {
-      "value": 20,
-      "unit": "个",
-      "label": "解释器单元测试",
-      "note": "全部通过，覆盖数组、switch、异常、生命周期、布局、监听器、虚调用派发、跨 dex"
-    },
-    {
-      "value": 0,
-      "unit": "处",
-      "label": "复用的第三方运行时",
-      "note": "无 ART、无 libhybris、无 WebView 兜底"
-    },
-    {
-      "value": 6,
-      "unit": "类",
-      "label": "已实现的 UI 桩",
-      "note": "TextView、LinearLayout、setContentView 等"
-    }
-  ],
-  "pillars": [
-    {
-      "index": "01",
-      "title": "内核",
-      "subtitle": "从复位向量开始",
-      "body": "GICv2 中断控制器、ARM generic timer、virtio-mmio 块设备、virt 帧缓冲输出全部自行实现。x86_64 侧提供 UEFI 引导与串口输出，同一套内核逻辑在树莓派、QEMU 与普通 PC 上分别验证。",
-      "points": [
-        "UEFI 引导与 GPT 分区",
-        "物理内存分页与堆分配",
-        "中断、时钟与串口驱动",
-        "无 Linux 依赖"
-      ]
-    },
-    {
-      "index": "02",
-      "title": "运行时",
-      "subtitle": "自己解析字节码",
-      "body": "卓工坊的 DEX 解释器直接读取 classes.dex，按指令逐条执行：整数与浮点运算、数组、packed/sparse switch、try-catch、实例方法调用、类对象与 instanceof 均由本项目实现，不经过 ART。",
-      "points": [
-        "寄存器虚拟机与调用帧",
-        "异常表与 catch 分发",
-        "java.lang 最小桩",
-        "生命周期 onCreate 至 onResume"
-      ]
-    },
-    {
-      "index": "03",
-      "title": "工具链",
-      "subtitle": "把包拆开再装回去",
-      "body": "zgf 命令行负责解析 APK、读取 AXML 清单、转译 .kir 骨架并输出兼容性报告；KiraX Studio 把这些能力做成可视化面板，编辑器、布局预览与性能面板与内核同仓维护。",
-      "points": [
-        "APK 解析与清单提取",
-        "兼容性报告与指令统计",
-        "kir 转译骨架",
-        "Studio 可视化面板"
-      ]
-    }
-  ],
-  "changelog": [
-    {
-      "version": "1.0.12",
-      "date": "2027-01-02",
-      "commit": "cf37218",
-      "title": "样式层：style 继承与字号",
-      "items": [
-        "布局支持 style=@style/x，先取样式默认值，控件自身属性覆盖",
-        "样式 bag 沿 parent 链逐级合并，先出现者优先，最多 12 层防环",
-        "属性 id 到名称的映射：textSize 0x01010095、textColor 0x01010098、background 0x010100d4",
-        "资源值新增 Dim 与 Float，尺寸按 sp/dip/px/pt/in/mm 记单位",
-        "视图树输出 sp 字段，渲染器按 sp 缩放字号（基准 16sp 对应 30px）",
-        "集成测试 14 个（新增 style_bag_supplies_defaults），kirax-dex 20 个"
-      ]
-    },
-    {
-      "version": "1.0.11",
-      "date": "2027-01-02",
-      "commit": "2f264d2",
-      "title": "文字颜色走资源表",
-      "items": [
-        "ViewSpec 与视图对象新增 fg 字段，ui_json 输出 fg 供渲染器着色",
-        "布局解析新增 textColor 属性，@color/x 与 @0x… 都能解到最终 ARGB",
-        "夹具资源表新增第五个类型 color：accent = #ffe8b04b（Gold）",
-        "渲染器按 fg 着色文本，背景图铺底时仍能保证对比度",
-        "集成测试增至 13 个（新增 color_resource_reaches_text），kirax-dex 20 个"
-      ]
-    },
-    {
-      "version": "1.0.10",
-      "date": "2027-01-02",
-      "commit": "61f5cf5",
-      "title": "背景资源进渲染链路",
-      "items": [
-        "ViewSpec 与视图对象新增 bg 字段：宿主把 android:background 解成颜色串或 png:<hex>",
-        "布局解析新增 background 属性；解析器递归把引用换成真实颜色/图片",
-        "TextView / Button / EditText 统一走带背景的文本块渲染，drawable 按原图放大平铺",
-        "夹具 Button 加 android:background 指向 @drawable/btn，实测视图树里出现 png:89504e47 开头的十六进制",
-        "集成测试增至 12 个（新增 drawable_background_reaches_view_tree），kirax-dex 20 个"
-      ]
-    },
-    {
-      "version": "1.0.9",
-      "date": "2027-01-02",
-      "commit": "e36b157",
-      "title": "资源引用与 drawable 取件",
-      "items": [
-        "新增 arsc::resolve_value：顺着 Val::Ref 最多解 8 层，防止环引用",
-        "布局文本里的 @string/x、@0x7f030000 现在真去资源表解析，inflate 后不再残留引用字符串",
-        "新增 arsc::find_named 按 (类型, 名称) 反查资源 id",
-        "新增 zgf drawable 子命令：把文件型资源从 APK 取出落盘；颜色型资源直接报十六进制",
-        "夹具资源表扩到 4 个类型（layout/array/string/drawable），并内嵌一张 8x8 PNG",
-        "实测取出 btn.png 后由 PIL 校验尺寸 8x8、首像素 (28,42,66)；集成测试增至 11 个"
-      ]
-    },
-    {
-      "version": "1.0.8",
-      "date": "2027-01-02",
-      "commit": "7a8fd41",
-      "title": "资源表的 bag 条目",
-      "items": [
-        "resources.arsc 不再跳过 flags&1 的复杂条目：解析 parent 与 ResTable_map 列表，收成 Val::Bag",
-        "bag 里的每个值同样支持字符串、整数、布尔、引用、颜色五种类型",
-        "新增 zgf res 子命令，打印资源表全部条目，可用 --id 只看指定资源",
-        "夹具资源表新增第二个类型 array：array/numbers = {1, 2}，实测解析为 Bag(0, [(0x01000001,1),(0x01000002,2)])",
-        "zhuogongfang 集成测试增至 9 个（新增 arsc_bag_entry_parsed），kirax-dex 20 个"
-      ]
-    },
-    {
-      "version": "1.0.7",
-      "date": "2027-01-02",
-      "commit": "acaccf5",
-      "title": "跨 dex 真正执行",
-      "items": [
-        "调用帧新增 dex 序号：方法 id 只在所属 dex 内有效，运行循环按帧取方法与 code_item",
-        "invoke_full / resolve_virtual / find_handler 全部改为 (dex 序号, method id) 二元组，异常处理器也跟着帧走",
-        "click、launch_activity、invoke_static 与 zgf run 的入口查找改为跨全部 dex 搜索",
-        "新增独立 classes2.dex 夹具：Extra.helper()=3，Extra.extraProbe()=helper*2+1",
-        "实测 zgf run two-dex.apk -m extraProbe 返回 7，证明第二个 dex 的字节码真的在跑",
-        "kirax-dex 单元测试 20 个、zhuogongfang 集成测试 8 个，全部通过"
-      ]
-    },
-    {
-      "version": "1.0.6",
-      "date": "2027-01-01",
-      "commit": "6fb5644",
-      "title": "多 dex 枚举与主 dex 选择",
-      "items": [
-        "ZIP 层新增 dex_entries()：classes.dex / classes2.dex / … 按序号升序，非法名（classesX.dex）排除",
-        "主 dex 不再死认 classes.dex，改为取序号最小的那个，缺 classes.dex 的包也能开",
-        "新增 zgf dex 子命令：逐个列出 dex 名称、字节数、类数、方法数与其中有字节码的方法数",
-        "多 dex 包会明确提示“运行时目前加载第一个 dex 执行，跨 dex 调用尚未接通”，不假装支持",
-        "新增双 dex 夹具 two-dex.apk；集成测试增至 7 个，新增枚举顺序与序号换算用例"
-      ]
-    },
-    {
-      "version": "1.0.5",
-      "date": "2027-01-01",
-      "commit": "b1d5486",
-      "title": "按接收者真实类型派发",
-      "items": [
-        "新增类继承图解析：class_defs 的 superclass 与 interfaces 现在进入 DexFile，形成可查询的类型链",
-        "invoke-virtual / invoke-interface 先看接收者实际类型，沿 类→父类→接口 找到同名同原型的实现再调用",
-        "构造器 <init> / <clinit> 永不派发，避免子类构造器回调父类构造器时无限递归",
-        "新增 Base/Child 双类夹具：调用点写 Base.greet，实际执行 Child.greet，返回 2 而非 1",
-        "解释器单元测试增至 19 个，全部通过"
-      ]
-    },
-    {
-      "version": "1.0.4",
-      "date": "2027-01-01",
-      "commit": "59f8c68",
-      "title": "匿名内部类监听器回调打通",
-      "items": [
-        "修复 class_data 中 virtual 方法索引增量：从 0 起算而非相对 direct 列表末尾，Main$1.onClick 终于拿到真实字节码",
-        "findViewById 在监听器/子控件上下文中退回最近一次的根视图，不再返回 null",
-        "真实双类 DEX 跑通 setOnClickListener → onClick 回调 → 改写文案全链路",
-        "解释器单元测试增至 18 个，全部通过"
-      ]
-    },
-    {
-      "date": "2027-01-01",
-      "version": "1.0.3",
-      "commit": "baa39a6",
-      "title": "Context、Looper 与 View 属性",
-      "body": "getSystemService 能给出 LayoutInflater 等对象句柄，Looper/Handler/post/runOnUiThread 落地并同步执行 Runnable，View 的可见性、id、可点属性齐备；setText 收到空句柄不再 panic。测试 18 个。"
-    },
-    {
-      "date": "2027-01-01",
-      "version": "1.0.2",
-      "commit": "81a0ade",
-      "title": "点击链路与 findViewById",
-      "body": "布局里的 android:id 与 android:onClick 进入视图元数据；Activity.findViewById 与 View.findViewById 落地；新增 zgf click 子命令，模拟点击真的调用 APK 里的 onClick 方法并改掉界面文案。测试 17 个。"
-    },
-    {
-      "date": "2027-01-01",
-      "version": "1.0.1",
-      "commit": "1e35f0f",
-      "title": "资源表与真实布局 inflate",
-      "body": "新增 resources.arsc 只读解析器与二进制 XML 布局装载，setContentView(R.layout.x) 首次从资源表查出 res/layout/*.xml 并在解释器里实例化视图树；资源缺失时优雅降级并留日志，测试增至 15 个。"
-    },
-    {
-      "date": "2027-01-01",
-      "version": "1.0.0",
-      "commit": "c0b9f7d",
-      "title": "浮点运算与外部方法索引修复",
-      "body": "补齐 add/sub/mul/div/rem float、cmpl/cmpg、float 转换；修正 long 运算整体错位一格；外部方法 id 改为按方法表长度动态计算。"
-    },
-    {
-      "date": "2027-01-01",
-      "version": "0.9.4",
-      "commit": "f9d2a63",
-      "title": "最小 UI 层：视图树与 setContentView",
-      "body": "TextView、LinearLayout、Activity.setContentView 桩落地，zgf ui 输出视图树 JSON，配套渲染器把树画成屏幕。"
-    },
-    {
-      "date": "2027-01-01",
-      "version": "0.9.3",
-      "commit": "b074f18",
-      "title": "const-class 与 instance-of",
-      "body": "类对象与类型判定进入实测；修掉 append_text 在零句柄时的下溢 panic。"
-    },
-    {
-      "date": "2026-12-31",
-      "version": "0.9.2",
-      "commit": "579a19b",
-      "title": "数组全系收尾",
-      "body": "filled-new-array 与 fill-array-data 真跑通过，31t 的 32 位 offset 与 payload 定位修正。"
-    },
-    {
-      "date": "2026-12-31",
-      "version": "0.9.1",
-      "commit": "3e8b27c",
-      "title": "实例调用与生命周期",
-      "body": "instance 调用带 receiver，java.lang 桩扩充，launch 走 onCreate 至 onResume。"
-    },
-    {
-      "date": "2026-12-30",
-      "version": "0.9.0",
-      "commit": "0f8e611",
-      "title": "异常处理",
-      "body": "code_tries、处理器分发、move-exception 与 throw 打通，18.1 MB 安装包 257909 条指令 0 条未实现。"
-    },
-    {
-      "date": "2026-12-29",
-      "version": "0.8.0",
-      "commit": "baad3de",
-      "title": "数组与分支表",
-      "body": "new-array、aget/aput 全系、packed 与 sparse switch，加上 last_pc 与 last_op 诊断。"
-    },
-    {
-      "date": "2026-12-28",
-      "version": "0.7.0",
-      "commit": "64b0b60",
-      "title": "真正执行字节码",
-      "body": "zgf run 直接跑方法体，修掉半字节解码、入参寄存器位置与整数运算表错位三个缺陷。"
-    }
-  ],
-  "roadmap": [
-    {
-      "stage": "进行中",
-      "title": "resources.arsc 与 XML 布局",
-      "body": "解析资源表，让 setContentView(int) 能从真实布局文件 inflate 出视图树。"
-    },
-    {
-      "stage": "进行中",
-      "title": "Context 服务与 Handler",
-      "body": "补齐 Context 系统服务、主线程消息循环与 Binder 最小实现。"
-    },
-    {
-      "stage": "计划",
-      "title": "U 盘启动镜像",
-      "body": "构建 GPT 与 ESP 分区的可写镜像，普通 x86 电脑插盘即启。"
-    },
-    {
-      "stage": "计划",
-      "title": "Studio 桌面与移动端",
-      "body": "KiraX Studio 打包为 Windows 与 Android 版本，复用同一套 zgf 内核。"
-    }
-  ],
-  "downloads": [
-    {
-      "name": "源码仓库",
-      "meta": "Rust 与汇编 · MIT",
-      "desc": "内核、运行时、工具链与 Studio 同仓维护，含全部提交记录。",
-      "href": "https://github.com/luoxiapro/kirax-os"
-    },
-    {
-      "name": "卓工坊 zgf",
-      "meta": "命令行 · Rust",
-      "desc": "inspect 解析、convert 转包、run 执行、launch 走生命周期、ui 导出视图树。",
-      "href": "https://github.com/luoxiapro/kirax-os/tree/master/tools/zhuogongfang"
-    },
-    {
-      "name": "KiraX Studio",
-      "meta": "面板 · Tauri",
-      "desc": "APK 兼容性报告、指令统计与布局预览的可视化界面。",
-      "href": "https://github.com/luoxiapro/kirax-os/tree/master/kirax-studio"
-    }
-  ]
+    "metrics": [
+        {
+            "value": 257909,
+            "unit": "条",
+            "label": "Studio APK 指令全量解码",
+            "note": "18.1 MB 安装包，0 条未实现 opcode"
+        },
+        {
+            "value": 20,
+            "unit": "个",
+            "label": "解释器单元测试",
+            "note": "全部通过，覆盖数组、switch、异常、生命周期、布局、监听器、虚调用派发、跨 dex"
+        },
+        {
+            "value": 14,
+            "unit": "个",
+            "label": "卓工坊集成测试",
+            "note": "多 dex 枚举、跨 dex 调用、bag 条目、字符串引用、drawable、背景、文字颜色、样式继承"
+        },
+        {
+            "value": 0,
+            "unit": "处",
+            "label": "复用的第三方运行时",
+            "note": "无 ART、无 libhybris、无 WebView 兜底"
+        },
+        {
+            "value": 6,
+            "unit": "类",
+            "label": "已实现的 UI 桩",
+            "note": "TextView、LinearLayout、setContentView 等"
+        }
+    ],
+    "pillars": [
+        {
+            "index": "01",
+            "title": "内核",
+            "subtitle": "从复位向量开始",
+            "body": "GICv2 中断控制器、ARM generic timer、virtio-mmio 块设备、virt 帧缓冲输出全部自行实现。x86_64 侧提供 UEFI 引导与串口输出，同一套内核逻辑在树莓派、QEMU 与普通 PC 上分别验证。",
+            "points": [
+                "UEFI 引导与 GPT 分区",
+                "物理内存分页与堆分配",
+                "中断、时钟与串口驱动",
+                "无 Linux 依赖"
+            ]
+        },
+        {
+            "index": "02",
+            "title": "运行时",
+            "subtitle": "自己解析字节码",
+            "body": "卓工坊的 DEX 解释器直接读取 classes.dex，按指令逐条执行：整数与浮点运算、数组、packed/sparse switch、try-catch、实例方法调用、类对象与 instanceof 均由本项目实现，不经过 ART。",
+            "points": [
+                "寄存器虚拟机与调用帧",
+                "异常表与 catch 分发",
+                "java.lang 最小桩",
+                "生命周期 onCreate 至 onResume"
+            ]
+        },
+        {
+            "index": "03",
+            "title": "工具链",
+            "subtitle": "把包拆开再装回去",
+            "body": "zgf 命令行负责解析 APK、读取 AXML 清单、转译 .kir 骨架并输出兼容性报告；KiraX Studio 把这些能力做成可视化面板，编辑器、布局预览与性能面板与内核同仓维护。",
+            "points": [
+                "APK 解析与清单提取",
+                "兼容性报告与指令统计",
+                "kir 转译骨架",
+                "Studio 可视化面板"
+            ]
+        }
+    ],
+    "changelog": [
+        {
+            "date": "2027-01-02",
+            "version": "1.0.12",
+            "commit": "cf37218",
+            "title": "样式层：style 继承与字号",
+            "body": "布局支持 style=@style/x，先取样式默认值，控件自身属性覆盖；样式 bag 沿 parent 链逐级合并，先出现者优先，最多 12 层防环；属性 id 到名称的映射：textSize 0x01010095、textColor 0x01010098、background 0x010100d4；资源值新增 Dim 与 Float，尺寸按 sp/dip/px/pt/in/mm 记单位；视图树输出 sp 字段，渲染器按 sp 缩放字号（基准 16sp 对应 30px）；集成测试 14 个（新增 style_bag_supplies_defaults），kirax-dex 20 个"
+        },
+        {
+            "date": "2027-01-02",
+            "version": "1.0.11",
+            "commit": "2f264d2",
+            "title": "文字颜色走资源表",
+            "body": "ViewSpec 与视图对象新增 fg 字段，ui_json 输出 fg 供渲染器着色；布局解析新增 textColor 属性，@color/x 与 @0x… 都能解到最终 ARGB；夹具资源表新增第五个类型 color：accent = #ffe8b04b（Gold）；渲染器按 fg 着色文本，背景图铺底时仍能保证对比度；集成测试增至 13 个（新增 color_resource_reaches_text），kirax-dex 20 个"
+        },
+        {
+            "date": "2027-01-02",
+            "version": "1.0.10",
+            "commit": "61f5cf5",
+            "title": "背景资源进渲染链路",
+            "body": "ViewSpec 与视图对象新增 bg 字段：宿主把 android:background 解成颜色串或 png:<hex>；布局解析新增 background 属性；解析器递归把引用换成真实颜色/图片；TextView / Button / EditText 统一走带背景的文本块渲染，drawable 按原图放大平铺；夹具 Button 加 android:background 指向 @drawable/btn，实测视图树里出现 png:89504e47 开头的十六进制；集成测试增至 12 个（新增 drawable_background_reaches_view_tree），kirax-dex 20 个"
+        },
+        {
+            "date": "2027-01-02",
+            "version": "1.0.9",
+            "commit": "e36b157",
+            "title": "资源引用与 drawable 取件",
+            "body": "新增 arsc::resolve_value：顺着 Val::Ref 最多解 8 层，防止环引用；布局文本里的 @string/x、@0x7f030000 现在真去资源表解析，inflate 后不再残留引用字符串；新增 arsc::find_named 按 (类型, 名称) 反查资源 id；新增 zgf drawable 子命令：把文件型资源从 APK 取出落盘；颜色型资源直接报十六进制；夹具资源表扩到 4 个类型（layout/array/string/drawable），并内嵌一张 8x8 PNG；实测取出 btn.png 后由 PIL 校验尺寸 8x8、首像素 (28,42,66)；集成测试增至 11 个"
+        },
+        {
+            "date": "2027-01-02",
+            "version": "1.0.8",
+            "commit": "7a8fd41",
+            "title": "资源表的 bag 条目",
+            "body": "resources.arsc 不再跳过 flags&1 的复杂条目：解析 parent 与 ResTable_map 列表，收成 Val::Bag；bag 里的每个值同样支持字符串、整数、布尔、引用、颜色五种类型；新增 zgf res 子命令，打印资源表全部条目，可用 --id 只看指定资源；夹具资源表新增第二个类型 array：array/numbers = {1, 2}，实测解析为 Bag(0, [(0x01000001,1),(0x01000002,2)])；zhuogongfang 集成测试增至 9 个（新增 arsc_bag_entry_parsed），kirax-dex 20 个"
+        },
+        {
+            "date": "2027-01-02",
+            "version": "1.0.7",
+            "commit": "acaccf5",
+            "title": "跨 dex 真正执行",
+            "body": "调用帧新增 dex 序号：方法 id 只在所属 dex 内有效，运行循环按帧取方法与 code_item；invoke_full / resolve_virtual / find_handler 全部改为 (dex 序号, method id) 二元组，异常处理器也跟着帧走；click、launch_activity、invoke_static 与 zgf run 的入口查找改为跨全部 dex 搜索；新增独立 classes2.dex 夹具：Extra.helper()=3，Extra.extraProbe()=helper*2+1；实测 zgf run two-dex.apk -m extraProbe 返回 7，证明第二个 dex 的字节码真的在跑；kirax-dex 单元测试 20 个、zhuogongfang 集成测试 8 个，全部通过"
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.6",
+            "commit": "6fb5644",
+            "title": "多 dex 枚举与主 dex 选择",
+            "body": "ZIP 层新增 dex_entries()：classes.dex / classes2.dex / … 按序号升序，非法名（classesX.dex）排除；主 dex 不再死认 classes.dex，改为取序号最小的那个，缺 classes.dex 的包也能开；新增 zgf dex 子命令：逐个列出 dex 名称、字节数、类数、方法数与其中有字节码的方法数；多 dex 包会明确提示“运行时目前加载第一个 dex 执行，跨 dex 调用尚未接通”，不假装支持；新增双 dex 夹具 two-dex.apk；集成测试增至 7 个，新增枚举顺序与序号换算用例"
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.5",
+            "commit": "b1d5486",
+            "title": "按接收者真实类型派发",
+            "body": "新增类继承图解析：class_defs 的 superclass 与 interfaces 现在进入 DexFile，形成可查询的类型链；invoke-virtual / invoke-interface 先看接收者实际类型，沿 类→父类→接口 找到同名同原型的实现再调用；构造器 <init> / <clinit> 永不派发，避免子类构造器回调父类构造器时无限递归；新增 Base/Child 双类夹具：调用点写 Base.greet，实际执行 Child.greet，返回 2 而非 1；解释器单元测试增至 19 个，全部通过"
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.4",
+            "commit": "59f8c68",
+            "title": "匿名内部类监听器回调打通",
+            "body": "修复 class_data 中 virtual 方法索引增量：从 0 起算而非相对 direct 列表末尾，Main$1.onClick 终于拿到真实字节码；findViewById 在监听器/子控件上下文中退回最近一次的根视图，不再返回 null；真实双类 DEX 跑通 setOnClickListener → onClick 回调 → 改写文案全链路；解释器单元测试增至 18 个，全部通过"
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.3",
+            "commit": "baa39a6",
+            "title": "Context、Looper 与 View 属性",
+            "body": ""
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.2",
+            "commit": "81a0ade",
+            "title": "点击链路与 findViewById",
+            "body": ""
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.1",
+            "commit": "1e35f0f",
+            "title": "资源表与真实布局 inflate",
+            "body": ""
+        },
+        {
+            "date": "2027-01-01",
+            "version": "1.0.0",
+            "commit": "c0b9f7d",
+            "title": "浮点运算与外部方法索引修复",
+            "body": "补齐 add/sub/mul/div/rem float、cmpl/cmpg、float 转换；修正 long 运算整体错位一格；外部方法 id 改为按方法表长度动态计算。"
+        },
+        {
+            "date": "2027-01-01",
+            "version": "0.9.4",
+            "commit": "f9d2a63",
+            "title": "最小 UI 层：视图树与 setContentView",
+            "body": "TextView、LinearLayout、Activity.setContentView 桩落地，zgf ui 输出视图树 JSON，配套渲染器把树画成屏幕。"
+        },
+        {
+            "date": "2027-01-01",
+            "version": "0.9.3",
+            "commit": "b074f18",
+            "title": "const-class 与 instance-of",
+            "body": "类对象与类型判定进入实测；修掉 append_text 在零句柄时的下溢 panic。"
+        },
+        {
+            "date": "2026-12-31",
+            "version": "0.9.2",
+            "commit": "579a19b",
+            "title": "数组全系收尾",
+            "body": "filled-new-array 与 fill-array-data 真跑通过，31t 的 32 位 offset 与 payload 定位修正。"
+        },
+        {
+            "date": "2026-12-31",
+            "version": "0.9.1",
+            "commit": "3e8b27c",
+            "title": "实例调用与生命周期",
+            "body": "instance 调用带 receiver，java.lang 桩扩充，launch 走 onCreate 至 onResume。"
+        },
+        {
+            "date": "2026-12-30",
+            "version": "0.9.0",
+            "commit": "0f8e611",
+            "title": "异常处理",
+            "body": "code_tries、处理器分发、move-exception 与 throw 打通，18.1 MB 安装包 257909 条指令 0 条未实现。"
+        },
+        {
+            "date": "2026-12-29",
+            "version": "0.8.0",
+            "commit": "baad3de",
+            "title": "数组与分支表",
+            "body": "new-array、aget/aput 全系、packed 与 sparse switch，加上 last_pc 与 last_op 诊断。"
+        },
+        {
+            "date": "2026-12-28",
+            "version": "0.7.0",
+            "commit": "64b0b60",
+            "title": "真正执行字节码",
+            "body": "zgf run 直接跑方法体，修掉半字节解码、入参寄存器位置与整数运算表错位三个缺陷。"
+        }
+    ],
+    "roadmap": [
+        {
+            "stage": "已完成",
+            "title": "resources.arsc 与 XML 布局",
+            "body": "资源表、bag、引用、drawable、背景、文字颜色与 style 继承已进渲染链路。"
+        },
+        {
+            "stage": "进行中",
+            "title": "Context 服务与 Handler",
+            "body": "补齐 Context 系统服务、主线程消息循环与 Binder 最小实现；9-patch 背景处理待接。"
+        },
+        {
+            "stage": "计划",
+            "title": "U 盘启动镜像",
+            "body": "构建 GPT 与 ESP 分区的可写镜像，普通 x86 电脑插盘即启。"
+        },
+        {
+            "stage": "计划",
+            "title": "Studio 桌面与移动端",
+            "body": "KiraX Studio 打包为 Windows 与 Android 版本，复用同一套 zgf 内核。"
+        }
+    ],
+    "downloads": [
+        {
+            "name": "源码仓库",
+            "meta": "Rust 与汇编 · MIT",
+            "desc": "内核、运行时、工具链与 Studio 同仓维护，含全部提交记录。",
+            "href": "https://github.com/luoxiapro/kirax-os"
+        },
+        {
+            "name": "卓工坊 zgf",
+            "meta": "命令行 · Rust",
+            "desc": "inspect 解析、convert 转包、run 执行、launch 走生命周期、ui 导出视图树。",
+            "href": "https://github.com/luoxiapro/kirax-os/tree/master/tools/zhuogongfang"
+        },
+        {
+            "name": "KiraX Studio",
+            "meta": "面板 · Tauri",
+            "desc": "APK 兼容性报告、指令统计与布局预览的可视化界面。",
+            "href": "https://github.com/luoxiapro/kirax-os/tree/master/kirax-studio"
+        }
+    ]
 }
