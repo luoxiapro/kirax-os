@@ -269,7 +269,17 @@ pub fn layout_resolver(
                 return None;
             }
         };
-        match crate::layout::load(&bytes) {
+        let style_fn = |raw: &str| -> Vec<(String, String)> {
+            let id = if let Some(body) = raw.trim().trim_start_matches('@').strip_prefix("0x") {
+                u32::from_str_radix(body, 16).ok()
+            } else {
+                let body = raw.trim().trim_start_matches('@');
+                body.split_once('/')
+                    .and_then(|(ty, key)| crate::arsc::find_named(&table, ty, key))
+            };
+            id.map(|i| crate::arsc::style_attrs(&table, i)).unwrap_or_default()
+        };
+        match crate::layout::load_with(&bytes, Some(&style_fn)) {
             Ok(mut n) => {
                 // 布局里 android:text="@string/x" 这类引用，真去资源表里解成文本
                 if let Some(node) = n.as_mut() {

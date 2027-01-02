@@ -888,6 +888,8 @@ def build_layout_axml():
         "@drawable/btn",         # 13 引用 drawable，验证背景解析
         "textColor",             # 14
         "@color/accent",         # 15 引用颜色资源
+        "style",                 # 16
+        "@style/Title",          # 17 引用样式，验证 style 继承
     ]
     pool = spool_utf16(strings)
     idx = {v: i for i, v in enumerate(strings)}
@@ -920,7 +922,10 @@ def build_layout_axml():
         ],
     )
     nodes += end("TextView")
-    nodes += start("TextView", [("id", "ref", 0x7F020002), ("text", "str", "@string/app_title")])
+    nodes += start(
+        "TextView",
+        [("id", "ref", 0x7F020002), ("text", "str", "@string/app_title"), ("style", "str", "@style/Title")],
+    )
     nodes += end("TextView")
     nodes += start(
         "Button",
@@ -942,8 +947,8 @@ def build_arsc():
     """resources.arsc：一个包（0x7f）、一个 layout 条目指向 res/layout/main.xml"""
     PKG_ID = 0x7F
     global_pool = spool_utf8(["res/layout/main.xml", "KiraX 启动页", "res/drawable-x/btn.png"])
-    type_pool = spool_utf8(["layout", "array", "string", "drawable", "color"])
-    key_pool = spool_utf8(["main", "numbers", "app_title", "btn", "accent"])
+    type_pool = spool_utf8(["layout", "array", "string", "drawable", "color", "style"])
+    key_pool = spool_utf8(["main", "numbers", "app_title", "btn", "accent", "Title"])
 
     # typeSpec：id=1，entryCount=1，flags[0]=0
     spec = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 1, 0, 0, 1) + struct.pack("<I", 0)
@@ -998,13 +1003,24 @@ def build_arsc():
     type_chunk5 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size5, 5, 0, 0, 1, hsize + 4)
     type_chunk5 += config + struct.pack("<I", 0) + entry5
 
+    spec6 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 6, 0, 0, 1) + struct.pack("<I", 0)
+    # 第六个类型 style：Title 继承上面什么都没有的父级，给出 textColor 与 textSize 18sp
+    bits18 = struct.unpack("<I", struct.pack("<f", 18.0))[0] & 0xFFFFFF00
+    maps = struct.pack("<I", 0x01010098) + struct.pack("<HBBI", 8, 0, 0x01, 0x7F050000)
+    maps += struct.pack("<I", 0x01010095) + struct.pack("<HBBI", 8, 0, 0x05, bits18 | 0x02)
+    entry6 = struct.pack("<HHI", 8, 0x0001, 5) + struct.pack("<I", 0) + struct.pack("<I", 2) + maps
+    type_size6 = hsize + 4 + len(entry6)
+    type_chunk6 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size6, 6, 0, 0, 1, hsize + 4)
+    type_chunk6 += config + struct.pack("<I", 0) + entry6
+
     pkg_body = (type_pool + key_pool + spec + type_chunk + spec2 + type_chunk2
-                + spec3 + type_chunk3 + spec4 + type_chunk4 + spec5 + type_chunk5)
+                + spec3 + type_chunk3 + spec4 + type_chunk4 + spec5 + type_chunk5
+                + spec6 + type_chunk6)
     pkg_hsize = 288
     pkg_size = pkg_hsize + len(pkg_body)
     pkg = struct.pack("<HHII", 0x0200, pkg_hsize, pkg_size, PKG_ID)
     pkg += "com.zgf.demo".encode("utf-16-le").ljust(256, b"\x00")
-    pkg += struct.pack("<IIIII", 288, 5, 288 + len(type_pool), 5, 0)
+    pkg += struct.pack("<IIIII", 288, 6, 288 + len(type_pool), 6, 0)
     pkg += pkg_body
 
     body = global_pool + pkg

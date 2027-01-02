@@ -100,7 +100,9 @@ def layout(node, draw, x, y, w):
     text = node.get("text")
     color, img = bg_of(node)
     if ty in ("TextView", "Button", "EditText") and text:
-        f = font(30)
+        sp = node.get("sp")
+        px = 30 if not sp else max(14, min(56, int(round(float(sp) * 1.875))))
+        f = font(px)
         lines = wrap(draw, text, f, w)
         lh = 48
         box_h = lh * len(lines) + 28

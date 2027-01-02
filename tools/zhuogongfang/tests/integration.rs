@@ -178,3 +178,12 @@ fn color_resource_reaches_text() {
     let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
     assert!(json.contains("\"fg\":\"#ffe8b04b\""), "文字颜色应解出: {}", json);
 }
+
+#[test]
+fn style_bag_supplies_defaults() {
+    // style="@style/Title" → textColor/@color + textSize 18sp 落到控件上
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
+    assert!(json.contains("\"sp\":18"), "样式字号应生效: {}", json);
+    assert_eq!(json.matches("\"fg\":\"#ffe8b04b\"").count(), 2, "两个文本都应为金色: {}", json);
+}

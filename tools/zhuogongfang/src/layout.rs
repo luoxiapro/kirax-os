@@ -30,6 +30,15 @@ struct Frame {
 
 /// 把一段二进制 XML 解析成根节点；空文档返回 None
 pub fn load(xml: &[u8]) -> Result<Option<UiNode>, String> {
+    load_with(xml, None)
+}
+
+/// 带样式表支持的加载：元素上的 style="@style/x" 先展开成默认属性，
+/// 元素自身写的属性优先，未被覆盖的才用样式里的值
+pub fn load_with(
+    xml: &[u8],
+    style: Option<&dyn Fn(&str) -> Vec<(String, String)>>,
+) -> Result<Option<UiNode>, String> {
     let mut stack: Vec<Frame> = Vec::new();
     let mut root: Option<UiNode> = None;
     let mut err: Option<String> = None;
@@ -50,15 +59,29 @@ pub fn load(xml: &[u8]) -> Result<Option<UiNode>, String> {
                     _ => 0,
                 };
                 let onclick = e.get("onClick").map(|v| v.as_str()).filter(|s| !s.is_empty());
-                let bg = e
-                    .get("background")
-                    .map(|v| v.as_str())
-                    .filter(|s| !s.is_empty());
-                let fg = e
-                    .get("textColor")
-                    .map(|v| v.as_str())
-                    .filter(|s| !s.is_empty());
-                let mut spec = ViewSpec { class: name.clone(), id, onclick, bg, fg };
+                // 样式默认值：父级样式已按链合并，属性名统一成 textColor / textSize / background
+                let mut styled: Vec<(String, String)> = Vec::new();
+                if let Some(f) = style {
+                    if let Some(raw) = e.get("style").map(|v| v.as_str()) {
+                        if !raw.is_empty() {
+                            styled = f(&raw);
+                        }
+                    }
+                }
+                let pick = |k: &str| -> Option<String> {
+                    e.get(k)
+                        .map(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| styled.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+                };
+                let bg = pick("background");
+                let fg = pick("textColor");
+                let sp = pick("textSize").and_then(|v| parse_size(&v));
+                if std::env::var("ZGF_DEBUG_STYLE").is_ok() {
+                    eprintln!("[style] {} styled={:?} bg={:?} fg={:?} sp={:?}", name, styled, bg, fg, sp);
+                }
+                let mut spec = ViewSpec { class: name.clone(), id, onclick, bg, fg, sp };
                 if spec.id == 0 {
                     spec.id = 0;
                 }
@@ -128,6 +151,20 @@ pub fn resolve_fg(node: &mut UiNode, f: &dyn Fn(&str) -> Option<String>) {
             resolve_fg(k, f);
         }
     }
+}
+
+/// "18sp" / "18.0dip" / "20px" → 18.0 / 18.0 / 20.0；认不出返回 None
+pub fn parse_size(raw: &str) -> Option<f32> {
+    let t = raw.trim();
+    let body: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    if body.is_empty() {
+        return None;
+    }
+    let v: f32 = body.parse().ok()?;
+    if v <= 0.0 {
+        return None;
+    }
+    Some(v)
 }
 
 /// 递归解析背景引用：宿主把 "@drawable/x" 变成 "#aarrggbb" 或 "png:<hex>"

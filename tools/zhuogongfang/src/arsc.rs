@@ -21,6 +21,10 @@ pub enum Val {
     Bool(bool),
     Ref(u32),
     Color(u32),
+    /// 尺寸：数值 + 单位（0 px / 1 dip / 2 sp / 3 pt / 4 in / 5 mm）
+    Dim(f32, u8),
+    /// 浮点
+    Float(f32),
     Null,
 }
 
@@ -32,6 +36,8 @@ impl Val {
             Val::Bool(b) => b.to_string(),
             Val::Ref(r) => format!("@0x{:08x}", r),
             Val::Color(c) => format!("#{:08x}", c),
+            Val::Dim(f, u) => format!("{}{}", f, ["px", "dip", "sp", "pt", "in", "mm"][*u as usize % 6]),
+            Val::Float(f) => f.to_string(),
             Val::Bag(p, items) => {
                 let mut out = format!("bag(parent=0x{:08x}, {} 项)", p, items.len());
                 for (n, v) in items {
@@ -70,6 +76,8 @@ fn conv(data_type: u8, data: u32, global: &[String]) -> Val {
         0x12 => Val::Bool(data != 0),
         0x01 => Val::Ref(data),
         0x1c..=0x1f => Val::Color(data),
+        0x05 => Val::Dim(f32::from_bits(data & 0xFFFF_FF00), (data & 0xFF) as u8),
+        0x04 => Val::Float(f32::from_bits(data)),
         _ => Val::Null,
     }
 }
@@ -343,4 +351,54 @@ fn parse_type(
         );
     }
     Ok(())
+}
+
+/// 从资源 id 猜属性名；只认布局里真正会用到的那几个
+pub fn attr_name(id: u32) -> Option<&'static str> {
+    match id {
+        0x0101_0095 => Some("textSize"),
+        0x0101_0098 => Some("textColor"),
+        0x0101_00d4 => Some("background"),
+        _ => None,
+    }
+}
+
+/// 展开一条 style：先取自身 bag，再沿 parent 往上，先出现者优先
+/// 返回值形如 [("textColor","@0x7f050000"), ("textSize","18sp")]
+pub fn style_attrs(table: &HashMap<u32, Entry>, style_id: u32) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut taken: Vec<String> = Vec::new();
+    let mut cur = Some(style_id);
+    let mut guard = 0;
+    while let Some(id) = cur {
+        guard += 1;
+        if guard > 12 {
+            break;
+        }
+        let Some(Val::Bag(parent, items)) = resolve_value(table, id) else {
+            break;
+        };
+        for (attr, v) in items {
+            let Some(name) = attr_name(attr) else { continue };
+            if taken.iter().any(|n| n == name) {
+                continue;
+            }
+            let text = match &v {
+                Val::Ref(r) => format!("@0x{:08x}", r),
+                Val::Color(c) => format!("#{:08x}", c),
+                Val::Dim(f, u) => format!("{}{}", f, ["px", "dip", "sp", "pt", "in", "mm"][*u as usize % 6]),
+                Val::Str(sv) => sv.clone(),
+                Val::Int(i) => i.to_string(),
+                Val::Float(f) => f.to_string(),
+                _ => continue,
+            };
+            if text.is_empty() {
+                continue;
+            }
+            taken.push(name.to_string());
+            out.push((name.to_string(), text));
+        }
+        cur = if parent == 0 { None } else { Some(parent) };
+    }
+    out
 }
