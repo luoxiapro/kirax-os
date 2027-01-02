@@ -281,6 +281,32 @@ pub fn layout_resolver(
                         v
                     });
                 }
+                if let Some(node) = n.as_mut() {
+                    crate::layout::resolve_bg(node, &|raw: &str| {
+                        let id = if let Some(body) = raw.trim_start_matches('@').strip_prefix("0x") {
+                            u32::from_str_radix(body, 16).ok()
+                        } else {
+                            let (ty, key) = raw.trim_start_matches('@').split_once('/')?;
+                            crate::arsc::find_named(&table, ty, key)
+                        };
+                        let id = match id {
+                            Some(i) => i,
+                            None => return None,
+                        };
+                        match crate::arsc::resolve_value(&table, id)? {
+                            crate::arsc::Val::Color(c) => Some(format!("#{:08x}", c)),
+                            crate::arsc::Val::Str(p) if p.starts_with("res/") => {
+                                let bytes = zip.read_name(&p).ok()?;
+                                let mut hex = String::with_capacity(bytes.len() * 2);
+                                for b in &bytes {
+                                    hex.push_str(&format!("{:02x}", b));
+                                }
+                                Some(format!("png:{}", hex))
+                            }
+                            _ => None,
+                        }
+                    });
+                }
                 if dbg {
                     eprintln!("[arsc] inflate {} -> {}", path, if n.is_some() { "ok" } else { "空" });
                 }

@@ -162,3 +162,11 @@ fn drawable_entry_points_to_file() {
         other => panic!("应是文件路径，实际 {:?}", other),
     }
 }
+
+#[test]
+fn drawable_background_reaches_view_tree() {
+    // Button 的 android:background="@drawable/btn" 应解成 png:<hex>，供渲染器铺图
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
+    assert!(json.contains("\"bg\":\"png:89504e47"), "视图树里应带背景图: {}", json);
+}

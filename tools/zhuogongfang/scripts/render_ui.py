@@ -43,19 +43,64 @@ def wrap(draw, text, f, max_w):
     return lines
 
 
+def bg_of(node):
+    """把宿主给的 bg 描述串变成 (颜色, 图像)"""
+    bg = node.get("bg")
+    if not bg:
+        return None, None
+    if bg.startswith("#"):
+        h = bg[1:]
+        try:
+            v = int(h, 16)
+        except ValueError:
+            return None, None
+        if len(h) == 8:
+            return (v >> 16 & 255, v >> 8 & 255, v & 255), None
+        return (v >> 16 & 255, v >> 8 & 255, v & 255), None
+    if bg.startswith("png:"):
+        import io
+        raw = bytes.fromhex(bg[4:])
+        try:
+            return None, Image.open(io.BytesIO(raw)).convert("RGBA")
+        except Exception:
+            return None, None
+    return None, None
+
+
+def tile_into(base, img, box, pad=2):
+    """把 drawable 放大后平铺进矩形（box = [x0, y0, x1, y1]）"""
+    x0, y0, x1, y1 = box
+    step_x = max(img.width * 4, 8)
+    step_y = max(img.height * 4, 8)
+    tile = img.resize((step_x, step_y))
+    x = x0 + pad
+    while x < x1 - pad:
+        y = y0 + pad
+        while y < y1 - pad:
+            base.paste(tile, (x, y))
+            y += step_y
+        x += step_x
+
+
 def layout(node, draw, x, y, w):
-    """递归排版：容器纵向堆叠子视图，TextView 画文字块。返回新的 y。"""
+    """递归排版：容器纵向堆叠子视图，文本控件画文字块（可带背景）。返回新的 y。"""
     ty = node.get("type", "?")
-    if ty == "TextView" and node.get("text"):
+    text = node.get("text")
+    color, img = bg_of(node)
+    if ty in ("TextView", "Button", "EditText") and text:
         f = font(30)
-        lines = wrap(draw, node["text"], f, w)
+        lines = wrap(draw, text, f, w)
         lh = 48
         box_h = lh * len(lines) + 28
-        draw.rounded_rectangle([x, y, x + w, y + box_h], radius=16, fill=(255, 255, 255),
+        draw.rounded_rectangle([x, y, x + w, y + box_h], radius=16,
+                               fill=color or (255, 255, 255),
                                outline=(224, 227, 235), width=2)
+        if img is not None:
+            tile_into(draw._image, img, [x, y, x + w, y + box_h])
         ty_ = y + 14
         for ln in lines:
-            draw.text((x + 20, ty_), ln, font=f, fill=DARK)
+            fill = (255, 255, 255) if img is not None else DARK
+            draw.text((x + 20, ty_), ln, font=f, fill=fill)
             ty_ += lh
         return y + box_h + 18
     if ty in ("LinearLayout", "FrameLayout", "RelativeLayout"):
@@ -63,6 +108,15 @@ def layout(node, draw, x, y, w):
         for c in node.get("children", []):
             y = layout(c, draw, x, y, w)
         return y + 8
+    if color or img:
+        box_h = 56
+        draw.rounded_rectangle([x, y, x + w, y + box_h], radius=12,
+                               fill=color or (255, 255, 255),
+                               outline=(224, 227, 235), width=2)
+        if img is not None:
+            tile_into(draw._image, img, [x, y, x + w, y + box_h])
+        draw.text((x + 12, y + 16), "[%s]" % ty, font=font(20), fill=(255, 255, 255))
+        return y + box_h + 14
     label = "[%s]" % ty
     draw.text((x, y), label, font=font(24), fill=GRAY)
     return y + 34

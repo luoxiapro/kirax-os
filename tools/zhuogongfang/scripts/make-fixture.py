@@ -884,6 +884,8 @@ def build_layout_axml():
         "@string/app_title",     # 9 走资源表引用，验证 @string 解析
         "点我",                  # 10
         "onBtnClick",            # 11
+        "background",            # 12
+        "@drawable/btn",         # 13 引用 drawable，验证背景解析
     ]
     pool = spool_utf16(strings)
     idx = {v: i for i, v in enumerate(strings)}
@@ -913,7 +915,12 @@ def build_layout_axml():
     nodes += end("TextView")
     nodes += start(
         "Button",
-        [("id", "ref", 0x7F020003), ("text", "str", "点我"), ("onClick", "str", "onBtnClick")],
+        [
+            ("id", "ref", 0x7F020003),
+            ("text", "str", "点我"),
+            ("onClick", "str", "onBtnClick"),
+            ("background", "str", "@drawable/btn"),
+        ],
     )
     nodes += end("Button")
     nodes += end("LinearLayout")

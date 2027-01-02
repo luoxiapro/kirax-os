@@ -50,7 +50,11 @@ pub fn load(xml: &[u8]) -> Result<Option<UiNode>, String> {
                     _ => 0,
                 };
                 let onclick = e.get("onClick").map(|v| v.as_str()).filter(|s| !s.is_empty());
-                let mut spec = ViewSpec { class: name.clone(), id, onclick };
+                let bg = e
+                    .get("background")
+                    .map(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let mut spec = ViewSpec { class: name.clone(), id, onclick, bg };
                 if spec.id == 0 {
                     spec.id = 0;
                 }
@@ -97,6 +101,28 @@ pub fn render(node: &UiNode, depth: usize, out: &mut Vec<String>) {
             Some(t) if !t.is_empty() => out.push(format!("{}{} \"{}\"", pad, label(spec), t)),
             _ => out.push(format!("{}{}", pad, label(spec))),
         },
+    }
+}
+
+/// 递归解析背景引用：宿主把 "@drawable/x" 变成 "#aarrggbb" 或 "png:<hex>"
+pub fn resolve_bg(node: &mut UiNode, f: &dyn Fn(&str) -> Option<String>) {
+    let spec = match node {
+        UiNode::Text(spec, _) => Some(spec),
+        UiNode::Container(spec, _) => Some(spec),
+    };
+    if let Some(sp) = spec {
+        if let Some(raw) = sp.bg.clone() {
+            if raw.starts_with('@') {
+                if let Some(v) = f(&raw) {
+                    sp.bg = Some(v);
+                }
+            }
+        }
+    }
+    if let UiNode::Container(_, kids) = node {
+        for k in kids {
+            resolve_bg(k, f);
+        }
     }
 }
 
