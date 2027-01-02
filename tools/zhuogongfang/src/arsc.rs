@@ -2,7 +2,7 @@
 //!
 //! 目标是让 `setContentView(R.layout.main)` 能从真实的资源表里查出
 //! `res/layout/main.xml` 这类文件路径，再去 APK 里取出该布局。
-//! 只处理普通值条目（非 bag），够跑布局与字符串。
+//! 普通值条目与 bag（多值）条目都解析：bag 用于 style、array、dimen 之类多值资源。
 
 use std::collections::HashMap;
 
@@ -15,6 +15,8 @@ pub const RES_TABLE_TYPE_SPEC: u16 = 0x0202;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
     Str(String),
+    /// bag/复杂条目：父资源（0 表示无）+ (属性资源 id, 值) 列表
+    Bag(u32, Vec<(u32, Val)>),
     Int(i32),
     Bool(bool),
     Ref(u32),
@@ -30,6 +32,13 @@ impl Val {
             Val::Bool(b) => b.to_string(),
             Val::Ref(r) => format!("@0x{:08x}", r),
             Val::Color(c) => format!("#{:08x}", c),
+            Val::Bag(p, items) => {
+                let mut out = format!("bag(parent=0x{:08x}, {} 项)", p, items.len());
+                for (n, v) in items {
+                    out.push_str(&format!(" [0x{:08x}={}]", n, v.as_str()));
+                }
+                out
+            }
             Val::Null => String::new(),
         }
     }
@@ -50,6 +59,18 @@ impl Entry {
             Val::Str(s) if s.starts_with("res/") || s.starts_with("assets/") => Some(s.as_str()),
             _ => None,
         }
+    }
+}
+
+/// Res_value 的 (dataType, data) → Val；global 是全局字符串池
+fn conv(data_type: u8, data: u32, global: &[String]) -> Val {
+    match data_type {
+        0x03 => Val::Str(global.get(data as usize).cloned().unwrap_or_default()),
+        0x10 | 0x11 => Val::Int(data as i32),
+        0x12 => Val::Bool(data != 0),
+        0x01 => Val::Ref(data),
+        0x1c..=0x1f => Val::Color(data),
+        _ => Val::Null,
     }
 }
 
@@ -253,20 +274,28 @@ fn parse_type(
             continue;
         }
         let flags = u16_at(b, e + 2)?;
-        if flags & 0x0001 != 0 {
-            continue; // bag/复杂条目：本轮不展开
-        }
         let key = u32_at(b, e + 4)? as usize;
         let key_name = key_names.get(key).cloned().unwrap_or_else(|| format!("k{}", key));
-        let data_type = b.get(e + 11).copied().unwrap_or(0);
-        let data = u32_at(b, e + 12)?;
-        let value = match data_type {
-            0x03 => Val::Str(global.get(data as usize).cloned().unwrap_or_default()),
-            0x10 | 0x11 => Val::Int(data as i32),
-            0x12 => Val::Bool(data != 0),
-            0x01 => Val::Ref(data),
-            0x1c..=0x1f => Val::Color(data),
-            _ => Val::Null,
+        let value = if flags & 0x0001 != 0 {
+            // bag：entry(8) + parent(4) + count(4)，随后 count 个 ResTable_map(12 字节)
+            let parent = u32_at(b, e + 8)?;
+            let count = u32_at(b, e + 12)? as usize;
+            let mut items = Vec::with_capacity(count);
+            for k in 0..count {
+                let m = e + 16 + k * 12;
+                if m + 12 > b.len() {
+                    break;
+                }
+                let name = u32_at(b, m)?;
+                let dt = b.get(m + 7).copied().unwrap_or(0);
+                let data = u32_at(b, m + 8)?;
+                items.push((name, conv(dt, data, global)));
+            }
+            Val::Bag(parent, items)
+        } else {
+            let data_type = b.get(e + 11).copied().unwrap_or(0);
+            let data = u32_at(b, e + 12)?;
+            conv(data_type, data, global)
         };
         let resid = (pkg_id << 24) | (type_id << 16) | (i as u32);
         out.insert(

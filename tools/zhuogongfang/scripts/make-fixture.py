@@ -926,8 +926,8 @@ def build_arsc():
     """resources.arsc：一个包（0x7f）、一个 layout 条目指向 res/layout/main.xml"""
     PKG_ID = 0x7F
     global_pool = spool_utf8(["res/layout/main.xml"])
-    type_pool = spool_utf8(["layout"])
-    key_pool = spool_utf8(["main"])
+    type_pool = spool_utf8(["layout", "array"])
+    key_pool = spool_utf8(["main", "numbers"])
 
     # typeSpec：id=1，entryCount=1，flags[0]=0
     spec = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 1, 0, 0, 1) + struct.pack("<I", 0)
@@ -946,12 +946,26 @@ def build_arsc():
     type_chunk = struct.pack("<HHIBBHII", 0x0201, hsize, type_size, 1, 0, 0, entry_count, entries_start)
     type_chunk += config + struct.pack("<I", 0) + entry
 
-    pkg_body = type_pool + key_pool + spec + type_chunk
+    # 第二个类型 array：一个 bag 条目 array/numbers = {1, 2}
+    spec2 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 2, 0, 0, 1) + struct.pack("<I", 0)
+    hsize2 = hsize
+    entries_start2 = hsize2 + 4
+    maps = b""
+    for v in (1, 2):
+        maps += struct.pack("<IHBBI", 0x01000000 + v, 8, 0, 0x10, v)
+    entry2 = struct.pack("<HHIIII", 16, 0x0001, 1, 0, 2, 0)[:16] + struct.pack("<II", 0, 2)[:8] + maps
+    # entry: size=16, flags=1, key=1(numbers), parent=0, count=2
+    entry2 = struct.pack("<HHI", 16, 0x0001, 1) + struct.pack("<II", 0, 2) + maps
+    type_size2 = entries_start2 + len(entry2)
+    type_chunk2 = struct.pack("<HHIBBHII", 0x0201, hsize2, type_size2, 2, 0, 0, 1, entries_start2)
+    type_chunk2 += config + struct.pack("<I", 0) + entry2
+
+    pkg_body = type_pool + key_pool + spec + type_chunk + spec2 + type_chunk2
     pkg_hsize = 288
     pkg_size = pkg_hsize + len(pkg_body)
     pkg = struct.pack("<HHII", 0x0200, pkg_hsize, pkg_size, PKG_ID)
     pkg += "com.zgf.demo".encode("utf-16-le").ljust(256, b"\x00")
-    pkg += struct.pack("<IIIII", 288, 1, 288 + len(type_pool), 1, 0)
+    pkg += struct.pack("<IIIII", 288, 2, 288 + len(type_pool), 2, 0)
     pkg += pkg_body
 
     body = global_pool + pkg

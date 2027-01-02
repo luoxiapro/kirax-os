@@ -114,3 +114,25 @@ fn cross_dex_method_runs() {
     .expect("第二个 dex 里的方法应能执行");
     assert_eq!(out.exit, "7（0x00000007）");
 }
+
+#[test]
+fn arsc_bag_entry_parsed() {
+    use zhuogongfang::arsc::{self, Val};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let (zip, _) = run::open_apk(dir.join("hello.apk").to_str().unwrap()).unwrap();
+    let raw = zip.read_name("resources.arsc").unwrap();
+    let table = arsc::parse(&raw).unwrap();
+    // 0x7f020000 = array/numbers，bag 两项，值为 1 与 2
+    let e = table.get(&0x7f02_0000).expect("array/numbers 应存在");
+    assert_eq!(e.type_name, "array");
+    assert_eq!(e.key, "numbers");
+    match &e.value {
+        Val::Bag(parent, items) => {
+            assert_eq!(*parent, 0);
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].1, Val::Int(1));
+            assert_eq!(items[1].1, Val::Int(2));
+        }
+        other => panic!("应是 bag，实际 {:?}", other),
+    }
+}

@@ -5,7 +5,7 @@
 //!   zgf convert <app.apk> [-o app.zgf] [--kir app.kir]
 //!   zgf run <app.apk> [--list] [--class C --method M --proto (I)I] [--args 1,2]
 
-use zhuogongfang::{package, report::ApkReport, run};
+use zhuogongfang::{arsc, package, report::ApkReport, run};
 
 fn usage() {
     println!("卓工坊 0.1.0 - APK 解析与 KiraX OS 应用包转换");
@@ -17,6 +17,8 @@ fn usage() {
     println!("  zgf run <app.apk> [--list]            列出可执行方法");
     println!("  zgf run <app.apk> --class C --method M [--proto (I)I] [--args 1,2]");
     println!("  zgf launch <app.apk> --activity C      走 onCreate / onResume 生命周期");
+    println!("  zgf dex <app.apk>                     列出 classes*.dex 及各自类/方法数");
+    println!("  zgf res <app.apk> [--id 0x7f020000]   列出资源表条目（含 bag 多值资源）");
     println!("  zgf click <app.apk> --activity C --id 0x7f020003");
     println!("                                         按资源 id 点控件，执行 XML 上的 onClick");
     println!("                                         在解释器里真正执行该方法");
@@ -92,6 +94,49 @@ fn main() {
                     }
                     Err(e) => {
                         eprintln!("读取 dex 失败: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("解析失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "res" => {
+            let Some(apk) = args.get(1) else {
+                eprintln!("缺少 APK 路径");
+                std::process::exit(2);
+            };
+            match run::open_apk(apk) {
+                Ok((zip, _)) => match zip.read_name("resources.arsc") {
+                    Ok(raw) => match arsc::parse(&raw) {
+                        Ok(table) => {
+                            let want: Option<u32> = args
+                                .iter()
+                                .position(|a| a == "--id")
+                                .and_then(|i| args.get(i + 1))
+                                .map(|v| parse_num(v));
+                            let mut keys: Vec<u32> = table.keys().copied().collect();
+                            keys.sort();
+                            println!("资源条目 {} 个", keys.len());
+                            for k in keys {
+                                if let Some(w) = want {
+                                    if w != k {
+                                        continue;
+                                    }
+                                }
+                                let e = &table[&k];
+                                println!("  #{:#010x}  {}/{} = {}", k, e.type_name, e.key, e.value.as_str());
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("资源表解析失败: {}", e);
+                            std::process::exit(1);
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("没有 resources.arsc: {}", e);
                         std::process::exit(1);
                     }
                 },
