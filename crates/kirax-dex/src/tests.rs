@@ -550,3 +550,20 @@ fn virtual_dispatch_by_receiver() {
     let mut ip = Interp::new(&dex);
     assert_eq!(ip.invoke_method(mid, &[], true).expect("run"), 2);
 }
+
+#[test]
+fn second_dex_method_runs() {
+    // classes2.dex 里只有 Extra：helper()I = 3，extraProbe()I = helper*2+1
+    use crate::dex::DexFile;
+    use crate::interp::Interp;
+    let primary = DexFile::parse(include_bytes!("../testdata/hello.dex")).expect("primary");
+    let extra = DexFile::parse(include_bytes!("../testdata/classes2.dex")).expect("extra");
+    let mid = extra
+        .methods
+        .iter()
+        .find(|m| m.name == "extraProbe" && m.shorty == "()I")
+        .expect("extraProbe")
+        .idx;
+    let mut ip = Interp::new(&primary).with_dexs(vec![&extra]);
+    assert_eq!(ip.invoke_in_dex(1, mid, &[], true).expect("run"), 7);
+}

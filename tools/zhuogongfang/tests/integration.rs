@@ -100,3 +100,17 @@ fn primary_dex_is_lowest_ordinal() {
     assert_eq!(dex_ordinal("classes10.dex"), 10);
     assert_eq!(dex_ordinal("classesX.dex"), u32::MAX);
 }
+
+#[test]
+fn cross_dex_method_runs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let out = run::run(
+        dir.join("two-dex.apk").to_str().unwrap(),
+        "com.zgf.demo.Extra",
+        "extraProbe",
+        "()I",
+        &[],
+    )
+    .expect("第二个 dex 里的方法应能执行");
+    assert_eq!(out.exit, "7（0x00000007）");
+}

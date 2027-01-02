@@ -62,6 +62,8 @@ pub struct Obj {
 
 #[derive(Debug, Clone)]
 struct Frame {
+    /// 方法 id 属于哪个 dex（0 = 主 dex）
+    dex: u32,
     mid: u32,
     pc: usize,
     regs: Vec<u32>,
@@ -115,6 +117,8 @@ pub struct ViewMeta {
 
 pub struct Interp<'a> {
     dex: &'a DexFile<'a>,
+    /// 全部 dex，0 号就是主 dex（dex 字段）
+    dexs: Vec<&'a DexFile<'a>>,
     frames: Vec<Frame>,
     objects: Vec<Obj>,
     static_fields: BTreeMap<u32, u32>,
@@ -139,6 +143,7 @@ impl<'a> Interp<'a> {
     pub fn new(dex: &'a DexFile<'a>) -> Self {
         Interp {
             dex,
+            dexs: vec![dex],
             frames: Vec::new(),
             objects: Vec::new(),
             static_fields: BTreeMap::new(),
@@ -151,6 +156,32 @@ impl<'a> Interp<'a> {
             views: BTreeMap::new(),
             root: 0,
         }
+    }
+
+    /// 追加多 dex 包里的其余 dex（classes2.dex 起）
+    pub fn with_dexs(mut self, extra: Vec<&'a DexFile<'a>>) -> Self {
+        for e in extra {
+            self.dexs.push(e);
+        }
+        self
+    }
+
+    fn dex_at(&self, i: usize) -> &'a DexFile<'a> {
+        self.dexs.get(i).copied().unwrap_or(self.dex)
+    }
+
+    /// 跨全部 dex 找方法：class/name/原型 三者匹配，返回 (dex 序号, method id)
+    fn find_any(&self, class: &str, name: &str, shorty: &str) -> Option<(usize, u32)> {
+        for (i, d) in self.dexs.iter().enumerate() {
+            if let Some(m) = d
+                .methods
+                .iter()
+                .find(|m| m.class == class && m.name == name && m.shorty == shorty)
+            {
+                return Some((i, m.idx));
+            }
+        }
+        None
     }
 
     /// 挂上资源布局解析器，使 setContentView(R.layout.x) 能真正 inflate 出视图树
@@ -246,20 +277,14 @@ impl<'a> Interp<'a> {
         let listener = self.views.get(&v).map(|m| m.listener).unwrap_or(0);
         if listener != 0 {
             let lcls = self.objects.get(listener as usize - 1).ok_or(InterpErr::BadObject)?.class.clone();
-            if let Some(mid) = self
-                .dex
-                .methods
-                .iter()
-                .find(|m| m.class == lcls && m.name == "onClick" && m.shorty == "(Landroid/view/View;)V")
-                .map(|m| m.idx)
-            {
+            if let Some((ldex, mid)) = self.find_any(&lcls, "onClick", "(Landroid/view/View;)V") {
                 self.native_log.push(alloc::format!(
                     "click(#{:#010x}) -> {}.onClick(View) listener#{}",
                     view_id,
                     type_short(&lcls),
                     listener
                 ));
-                self.invoke_instance(mid, listener, &[v], false)?;
+                self.invoke_full(ldex, mid, Some(listener), &[v], false)?;
                 return Ok(Some(v));
             }
             self.native_log.push(alloc::format!(
@@ -277,44 +302,58 @@ impl<'a> Interp<'a> {
             }
         };
         let cls = self.objects.get(activity as usize - 1).ok_or(InterpErr::BadObject)?.class.clone();
-        let mid = self
-            .dex
-            .methods
-            .iter()
-            .find(|m| m.class == cls && m.name == onclick && m.shorty == "(Landroid/view/View;)V")
-            .map(|m| m.idx)
+        let (odex, mid) = self
+            .find_any(&cls, onclick.as_str(), "(Landroid/view/View;)V")
             .ok_or(InterpErr::NoSuchMethod)?;
         self.native_log.push(alloc::format!("click(#{:#010x}) -> {}(View) view#{}", view_id, onclick, v));
-        self.invoke_instance(mid, activity, &[v], false)?;
+        self.invoke_full(odex, mid, Some(activity), &[v], false)?;
         Ok(Some(v))
     }
 
     /// 入口：按 类描述符或短名/方法名/原型 调用静态方法。proto 如 "(I)I"。
     pub fn invoke_static(&mut self, class: &str, name: &str, proto: &str, args: &[u32]) -> R<u64> {
-        for m in &self.dex.methods {
-            let class_ok = m.class == class
-                || (!class.starts_with('L') && m.class.starts_with('L') && type_short(&m.class) == class);
-            if class_ok && m.name == name && m.shorty == proto {
-                return self.invoke_method(m.idx, args, true);
+        for (i, d) in self.dexs.iter().enumerate() {
+            for m in &d.methods {
+                let class_ok = m.class == class
+                    || (!class.starts_with('L')
+                        && m.class.starts_with('L')
+                        && type_short(&m.class) == class);
+                if class_ok && m.name == name && m.shorty == proto {
+                    let mid = m.idx;
+                    return self.invoke_full(i, mid, None, args, true);
+                }
             }
         }
         Err(InterpErr::NoSuchMethod)
     }
 
     pub fn invoke_method(&mut self, mid: u32, args: &[u32], entry: bool) -> R<u64> {
-        self.invoke_full(mid, None, args, entry)
+        self.invoke_full(0, mid, None, args, entry)
+    }
+
+    /// 指定 dex 的静态方法调用（跨 dex 入口）
+    pub fn invoke_in_dex(&mut self, dex_idx: usize, mid: u32, args: &[u32], entry: bool) -> R<u64> {
+        self.invoke_full(dex_idx, mid, None, args, entry)
     }
 
     /// 实例方法调用：receiver 作为 this 占第一个入参寄存器
     pub fn invoke_instance(&mut self, mid: u32, recv: u32, args: &[u32], entry: bool) -> R<u64> {
-        self.invoke_full(mid, Some(recv), args, entry)
+        self.invoke_full(0, mid, Some(recv), args, entry)
     }
 
-    fn invoke_full(&mut self, mid: u32, recv: Option<u32>, args: &[u32], entry: bool) -> R<u64> {
+    fn invoke_full(
+        &mut self,
+        dex_idx: usize,
+        mid: u32,
+        recv: Option<u32>,
+        args: &[u32],
+        entry: bool,
+    ) -> R<u64> {
         if entry {
             self.frames.clear();
         }
-        let m = self.dex.method(mid).ok_or(InterpErr::NoSuchMethod)?.clone();
+        let d0 = self.dex_at(dex_idx);
+        let m = d0.method(mid).ok_or(InterpErr::NoSuchMethod)?.clone();
         if self.frames.len() >= self.max_frames {
             return Err(InterpErr::StackOverflow);
         }
@@ -337,7 +376,7 @@ impl<'a> Interp<'a> {
         all_widths.extend_from_slice(&widths);
         let (args, widths) = (all_args.as_slice(), all_widths.as_slice());
         let (insns, registers, ins_size, _outs) =
-            code_insns(self.dex.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
+            code_insns(d0.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
         let _ = insns;
         let mut regs = vec![0u32; registers as usize];
         // DEX 口径：入参占用**最后** ins 个寄存器（v(registers-ins) 起），不是从 v0 开始
@@ -358,56 +397,65 @@ impl<'a> Interp<'a> {
                 dst += 1;
             }
         }
-        self.frames.push(Frame { mid, pc: 0, regs, pending_ret: None });
+        self.frames.push(Frame { dex: dex_idx as u32, mid, pc: 0, regs, pending_ret: None });
         self.run()
     }
 
     /// 接收者真实类型上的方法解析（类 → 父类 → 接口），找不到就沿用静态解析结果
-    fn resolve_virtual(&self, mid: u32, recv: u32) -> u32 {
+    fn resolve_virtual(&self, dex_idx: usize, mid: u32, recv: u32) -> (usize, u32) {
         if recv == 0 {
-            return mid;
+            return (dex_idx, mid);
         }
         let actual = match self.objects.get(recv as usize - 1) {
             Some(o) => o.class.clone(),
-            None => return mid,
+            None => return (dex_idx, mid),
         };
-        let declared = match self.dex.method(mid) {
+        let declared = match self.dex_at(dex_idx).method(mid) {
             Some(m) => m,
-            None => return mid,
+            None => return (dex_idx, mid),
         };
         // 构造器永不派发：子类的 <init> 里 invoke-direct 调父类 <init> 是常态
         if declared.name == "<init>" || declared.name == "<clinit>" {
-            return mid;
+            return (dex_idx, mid);
         }
         if declared.class == actual {
-            return mid;
+            return (dex_idx, mid);
         }
         let (name, shorty) = (declared.name.clone(), declared.shorty.clone());
-        for c in self.dex.chain(&actual) {
-            if let Some(m) = self
-                .dex
-                .methods
-                .iter()
-                .find(|m| m.class == c && m.name == name && m.shorty == shorty && m.code_off >= 0)
-            {
-                return m.idx;
+        // 实现类可能在任意一个 dex 里：逐 dex 走类型链
+        for (i, d) in self.dexs.iter().enumerate() {
+            if !d.hierarchy.is_empty() && !d.hierarchy.iter().any(|(n, _, _)| *n == actual) {
+                if !d.methods.iter().any(|m| m.class == actual) {
+                    continue; // 这个 dex 里根本没这个类
+                }
+            }
+            for c in d.chain(&actual) {
+                if let Some(m) = d
+                    .methods
+                    .iter()
+                    .find(|m| m.class == c && m.name == name && m.shorty == shorty && m.code_off >= 0)
+                {
+                    return (i, m.idx);
+                }
             }
         }
-        mid
+        (dex_idx, mid)
     }
 
     /// 解释循环：执行栈顶帧直到它 return（嵌套调用在 step 内递归完成）
     fn run(&mut self) -> R<u64> {
         loop {
             let Some(top) = self.frames.last() else { break };
-            let m = self.dex.method(top.mid).ok_or(InterpErr::NoSuchMethod)?.clone();
+            let fdex = top.dex as usize;
+            let d = self.dex_at(fdex);
+            let m = d.method(top.mid).ok_or(InterpErr::NoSuchMethod)?.clone();
             let (insns, _r, _i, _o) =
-                code_insns(self.dex.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
+                code_insns(d.data, m.code_off as u32).ok_or(InterpErr::BadCode)?;
             let mid = top.mid;
             let pc = top.pc;
             self.last_pc = pc;
             self.last_op = (word(insns, pc)? & 0xff) as u8;
-            match self.step(&m, insns, pc) {
+            match self.step(d, fdex, &m, insns, pc) {
                 Ok(Step::Next(n)) => {
                     self.frames.last_mut().unwrap().pc = n;
                 }
@@ -417,7 +465,7 @@ impl<'a> Interp<'a> {
                 }
                 Err(e) => {
                     // 先在当前帧的 try/catch 表里找接得住的处理器
-                    if let Some((hpc, obj)) = self.find_handler(mid, self.last_pc, &e)? {
+                    if let Some((hpc, obj)) = self.find_handler(fdex, mid, self.last_pc, &e)? {
                         self.pending_ex = Some(obj);
                         self.frames.last_mut().unwrap().pc = hpc;
                         continue;
@@ -433,7 +481,14 @@ impl<'a> Interp<'a> {
     // 指令执行（格式长度以 DEX 规范 code units 计）
     // ------------------------------------------------------------------
 
-    fn step(&mut self, _m: &Method, insns: &[u8], pc: usize) -> R<Step> {
+    fn step(
+        &mut self,
+        d: &'a DexFile<'a>,
+        dex_idx: usize,
+        _m: &Method,
+        insns: &[u8],
+        pc: usize,
+    ) -> R<Step> {
         let w = word(insns, pc)?;
         let op = (w & 0xff) as u8;
         let inst = (w >> 8) as u16;
@@ -548,7 +603,7 @@ impl<'a> Interp<'a> {
                 } else {
                     u32_at(insns, pc + 2)? as usize
                 };
-                let s = self.dex.strings.get(sidx).cloned().unwrap_or_default();
+                let s = d.strings.get(sidx).cloned().unwrap_or_default();
                 let h = self.alloc_string(s);
                 self.set_reg(a, h)?;
                 nxt!(if op == 0x1a { 2 } else { 3 })
@@ -557,7 +612,7 @@ impl<'a> Interp<'a> {
                 // const-class（21c，2 units）：vAA = type@BBBB 的类对象
                 let a = (inst & 0xff) as usize;
                 let t = word(insns, pc + 2)? as usize;
-                let desc = self.dex.types.get(t).cloned().unwrap_or_default();
+                let desc = d.types.get(t).cloned().unwrap_or_default();
                 let h = self.alloc_obj(String::from("Ljava/lang/Class;"));
                 self.set_text(h, desc)?;
                 self.set_reg(a, h)?;
@@ -577,7 +632,7 @@ impl<'a> Interp<'a> {
                 let a = (inst >> 4) as usize;
                 let b = (inst & 0x0f) as usize;
                 let t = word(insns, pc + 2)? as usize;
-                let target = self.dex.types.get(t).cloned().unwrap_or_default();
+                let target = d.types.get(t).cloned().unwrap_or_default();
                 let h = self.reg(b)?;
                 let yes = self.instance_of(h, &target);
                 self.set_reg(a, if yes { 1 } else { 0 })?;
@@ -596,7 +651,7 @@ impl<'a> Interp<'a> {
                 // new-instance（21c，2 units）
                 let a = (inst & 0xff) as usize;
                 let t = word(insns, pc + 2)? as usize;
-                let cls = self.dex.types.get(t).cloned().unwrap_or_default();
+                let cls = d.types.get(t).cloned().unwrap_or_default();
                 let h = self.alloc_obj(cls);
                 self.set_reg(a, h)?;
                 nxt!(2)
@@ -606,7 +661,7 @@ impl<'a> Interp<'a> {
                 let a = (inst >> 4) as usize;
                 let b = (inst & 0x0f) as usize;
                 let t = word(insns, pc + 2)? as usize;
-                let ty = self.dex.types.get(t).cloned().unwrap_or_default();
+                let ty = d.types.get(t).cloned().unwrap_or_default();
                 let len = self.reg(b)?;
                 let h = self.alloc_array(ty, len as usize)?;
                 self.set_reg(a, h)?;
@@ -616,7 +671,7 @@ impl<'a> Interp<'a> {
                 // filled-new-array（35c，3 units）：结果走 pending_ret，由 move-result-object 取
                 let n = if op == 0x24 { (inst >> 4) as usize } else { inst as usize };
                 let t = word(insns, pc + 2)? as usize;
-                let desc = self.dex.types.get(t).cloned().unwrap_or_default();
+                let desc = d.types.get(t).cloned().unwrap_or_default();
                 let slots = if op == 0x24 {
                     (word(insns, pc + 4)? as u32) | (((inst as u32) & 0x0f) << 16)
                 } else {
@@ -973,7 +1028,7 @@ impl<'a> Interp<'a> {
             0x6e..=0x72 | 0x74..=0x78 => {
                 let range = op >= 0x74;
                 let midx = word(insns, pc + 2)? as u32;
-                let m2 = self.dex.method(midx).ok_or(InterpErr::NoSuchMethod)?.clone();
+                let m2 = d.method(midx).ok_or(InterpErr::NoSuchMethod)?.clone();
                 let widths = param_widths(&m2.params);
                 let mut arg_regs: Vec<u32> = Vec::new();
                 // static 没有 receiver；virtual/direct/interface/super 的 slot 0 是 this
@@ -1027,16 +1082,16 @@ impl<'a> Interp<'a> {
                     }
                 }
                 let ret = if is_static {
-                    self.invoke_method(midx, &arg_regs, false)?
+                    self.invoke_full(dex_idx, midx, None, &arg_regs, false)?
                 } else {
                     let recv = self.reg(recv_reg)?;
                     // 虚/接口调用按接收者真实类型派发；direct/super 走静态解析结果
-                    let target = if matches!(op, 0x6e | 0x72 | 0x74 | 0x78) {
-                        self.resolve_virtual(midx, recv)
+                    let (td, tm) = if matches!(op, 0x6e | 0x72 | 0x74 | 0x78) {
+                        self.resolve_virtual(dex_idx, midx, recv)
                     } else {
-                        midx
+                        (dex_idx, midx)
                     };
-                    self.invoke_instance(target, recv, &arg_regs, false)?
+                    self.invoke_full(td, tm, Some(recv), &arg_regs, false)?
                 };
                 self.top_mut().pending_ret = Some(ret);
                 nxt!(3)
@@ -1134,12 +1189,13 @@ impl<'a> Interp<'a> {
     }
 
     /// 在 frame 的方法里找覆盖 pc 的 catch 处理器；命中返回 (处理器 pc 字节, 异常对象句柄)
-    fn find_handler(&mut self, mid: u32, pc: usize, e: &InterpErr) -> R<Option<(usize, u32)>> {
-        let m = self.dex.method(mid).ok_or(InterpErr::NoSuchMethod)?.clone();
+    fn find_handler(&mut self, dex_idx: usize, mid: u32, pc: usize, e: &InterpErr) -> R<Option<(usize, u32)>> {
+        let dh = self.dex_at(dex_idx);
+        let m = dh.method(mid).ok_or(InterpErr::NoSuchMethod)?.clone();
         if m.code_off < 0 {
             return Ok(None);
         }
-        let tries = code_tries(self.dex.data, m.code_off as u32);
+        let tries = code_tries(dh.data, m.code_off as u32);
         if tries.is_empty() {
             return Ok(None);
         }
@@ -1624,31 +1680,35 @@ impl<'a> Interp<'a> {
     pub fn launch_activity(&mut self, class: &str) -> R<Vec<String>> {
         let mut oncreate = None;
         let mut onresume = None;
-        for m in &self.dex.methods {
-            let class_ok = m.class == class
-                || (!class.starts_with('L') && m.class.starts_with('L') && type_short(&m.class) == class);
-            if !class_ok {
-                continue;
-            }
-            if m.name == "onCreate" && m.shorty == "(Landroid/os/Bundle;)V" {
-                oncreate = Some(m.idx);
-            }
-            if m.name == "onResume" && m.shorty == "()V" {
-                onresume = Some(m.idx);
+        for (i, d) in self.dexs.iter().enumerate() {
+            for m in &d.methods {
+                let class_ok = m.class == class
+                    || (!class.starts_with('L')
+                        && m.class.starts_with('L')
+                        && type_short(&m.class) == class);
+                if !class_ok {
+                    continue;
+                }
+                if m.name == "onCreate" && m.shorty == "(Landroid/os/Bundle;)V" {
+                    oncreate = Some((i, m.idx));
+                }
+                if m.name == "onResume" && m.shorty == "()V" {
+                    onresume = Some((i, m.idx));
+                }
             }
         }
-        let mid = oncreate.ok_or(InterpErr::NoSuchMethod)?;
+        let (cdex, mid) = oncreate.ok_or(InterpErr::NoSuchMethod)?;
         self.native_log.clear();
-        let cls = self.dex.method(mid).unwrap().class.clone();
+        let cls = self.dex_at(cdex).method(mid).unwrap().class.clone();
         let obj = self.alloc_obj(cls.clone());
         let mut out: Vec<String> = Vec::new();
         out.push(alloc::format!("{}: 造实例 v0 = this（对象句柄 {}）", cls, obj));
         out.push(String::from("onCreate(Landroid/os/Bundle;)V <- savedInstanceState = null"));
-        self.invoke_instance(mid, obj, &[0], true)?;
+        self.invoke_full(cdex, mid, Some(obj), &[0], true)?;
         out.push(String::from("onCreate 返回 void"));
-        if let Some(rm) = onresume {
+        if let Some((rdex, rm)) = onresume {
             out.push(String::from("onResume()V"));
-            self.invoke_instance(rm, obj, &[], true)?;
+            self.invoke_full(rdex, rm, Some(obj), &[], true)?;
         } else {
             out.push(String::from("（没有 onResume，跳过）"));
         }
@@ -1749,7 +1809,7 @@ impl<'a> Interp<'a> {
         self.frames
             .iter()
             .map(|f| {
-                let m = self.dex.method(f.mid).unwrap();
+                let m = self.dex_at(f.dex as usize).method(f.mid).unwrap();
                 m.signature()
             })
             .collect()

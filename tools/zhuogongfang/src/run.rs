@@ -64,21 +64,46 @@ pub struct RunOutcome {
 }
 
 pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> Result<RunOutcome, String> {
-    let dex = load_dex_bytes(apk)?;
+    let data = std::fs::read(apk).map_err(|e| format!("读不了 {}: {}", apk, e))?;
+    let zip = Zip::parse(data)?;
+    let dex = open_apk(apk)?.1;
     let d = DexFile::parse(&dex).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    let extras_bytes = extra_dex_bytes(&zip);
+    let extra_dexs: Vec<DexFile> = extras_bytes
+        .iter()
+        .filter_map(|b| match DexFile::parse(b) {
+            Ok(dd) => Some(dd),
+            Err(e) => {
+                if std::env::var("ZGF_DEBUG").is_ok() {
+                    eprintln!("[dex] 附加 dex 解析失败: {:?}", e);
+                }
+                None
+            }
+        })
+        .collect();
+    let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
 
     let cls = norm_class(class);
     let proto = norm_proto(proto);
-    let target = d
-        .methods
-        .iter()
-        .find(|m| m.class == cls && m.name == method && m.shorty == proto)
-        .ok_or_else(|| {
-            format!(
-                "找不到方法 {}{}{}；用 zgf run {} --list 看看有哪些",
-                cls, method, proto, apk
-            )
-        })?;
+    // 目标方法可能在任意一个 dex 里（多 dex 包）
+    let mut hit: Option<(usize, &DexFile, kirax_dex::dex::Method)> = None;
+    let all: Vec<&DexFile> = core::iter::once(&d).chain(extra_refs.iter().copied()).collect();
+    for (i, dd) in all.iter().enumerate() {
+        if let Some(m) = dd
+            .methods
+            .iter()
+            .find(|m| m.class == cls && m.name == method && m.shorty == proto)
+        {
+            hit = Some((i, dd, m.clone()));
+            break;
+        }
+    }
+    let (dex_idx, dsel, target) = hit.ok_or_else(|| {
+        format!(
+            "找不到方法 {}{}{}；用 zgf run {} --list 看看有哪些",
+            cls, method, proto, apk
+        )
+    })?;
     if target.code_off < 0 {
         return Err(format!("{}{}{} 没有字节码（native/abstract）", cls, method, proto));
     }
@@ -86,7 +111,7 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
 
     if std::env::var("ZGF_DEBUG").is_ok() {
         if let Some((insns, regs, ins, outs)) =
-            kirax_dex::dex::code_insns(d.data, target.code_off as u32)
+            kirax_dex::dex::code_insns(dsel.data, target.code_off as u32)
         {
             println!("DBG code regs={} ins={} outs={} len={}", regs, ins, outs, insns.len());
             let mut k = 0;
@@ -98,9 +123,9 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
         }
     }
     let raw_args: Vec<u32> = args.iter().map(|v| *v as u32).collect();
-    let mut ip = Interp::new(&d);
+    let mut ip = Interp::new(&d).with_dexs(extra_refs);
     let out = ip
-        .invoke_static(&cls, method, &proto, &raw_args)
+        .invoke_in_dex(dex_idx, target.idx, &raw_args, true)
         .map_err(|e| {
             if std::env::var("ZGF_LOG").is_ok() {
                 for l in &ip.native_log {
@@ -134,15 +159,22 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
 /// 启动 Activity：造实例 -> onCreate(Bundle=null) -> onResume()V（若存在）
 pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
     let (zip, bytes) = open_apk(apk)?;
+    let extras_bytes = extra_dex_bytes(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
+    let extra_dexs: Vec<DexFile> = extras_bytes
+        .iter()
+        .filter_map(|b| DexFile::parse(b).ok())
+        .collect();
+    let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
     if std::env::var("ZGF_DEBUG").is_ok() {
         for m in &d.methods {
             println!("DBG idx={} {}", m.idx, m.signature());
         }
     }
-    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
     match ip.launch_activity(&cls) {
         Ok(v) => Ok(v),
         Err(e) => {
@@ -165,6 +197,18 @@ pub fn open_apk(apk: &str) -> Result<(Zip, Vec<u8>), String> {
         .ok_or_else(|| String::from("包里没有 classes*.dex"))?;
     let dex = zip.read_name(&first)?;
     Ok((zip, dex))
+}
+
+/// 除主 dex 之外的其余 dex 字节（classes2.dex 起）
+pub fn extra_dex_bytes(zip: &Zip) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let names: Vec<String> = zip.dex_entries().iter().skip(1).map(|e| e.name.clone()).collect();
+    for n in names {
+        if let Ok(b) = zip.read_name(&n) {
+            out.push(b);
+        }
+    }
+    out
 }
 
 /// 读出全部 dex（classes.dex / classes2.dex / …），返回 (名字, 字节)
@@ -244,10 +288,17 @@ pub fn layout_resolver(
 
 pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
     let (zip, bytes) = open_apk(apk)?;
+    let extras_bytes = extra_dex_bytes(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
+    let extra_dexs: Vec<DexFile> = extras_bytes
+        .iter()
+        .filter_map(|b| DexFile::parse(b).ok())
+        .collect();
+    let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
     ip.launch_ui_json(&cls)
         .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))
 }
@@ -255,10 +306,17 @@ pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
 /// 与 ui 相同，但把资源解析日志和视图树一起给出（诊断用）
 pub fn ui_trace(apk: &str, activity: &str) -> Result<(String, Vec<String>), String> {
     let (zip, bytes) = open_apk(apk)?;
+    let extras_bytes = extra_dex_bytes(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
+    let extra_dexs: Vec<DexFile> = extras_bytes
+        .iter()
+        .filter_map(|b| DexFile::parse(b).ok())
+        .collect();
+    let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
     let json = ip
         .launch_ui_json(&cls)
         .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
@@ -276,10 +334,17 @@ pub fn pick_autorun(apk: &str) -> Result<Option<MethodRow>, String> {
 /// 模拟点击：先跑 onCreate 拿到内容视图，再按资源 id 找控件并执行 XML 上绑定的 onClick
 pub fn click(apk: &str, activity: &str, id: u32) -> Result<(String, Vec<String>), String> {
     let (zip, bytes) = open_apk(apk)?;
+    let extras_bytes = extra_dex_bytes(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
+    // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
+    let extra_dexs: Vec<DexFile> = extras_bytes
+        .iter()
+        .filter_map(|b| DexFile::parse(b).ok())
+        .collect();
+    let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
     ip.launch_activity(&cls)
         .map_err(|e| format!("启动失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
     let act = ip
