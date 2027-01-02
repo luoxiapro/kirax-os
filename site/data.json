@@ -4,9 +4,9 @@
     "domain": "kirax.space",
     "tagline": "自研内核，自研运行时。从引导扇区到应用界面，每一行都自己写。",
     "summary": "KiraX OS 是一套从内核、设备驱动、图形输出到 DEX 运行时全部自研的操作系统。它不基于 Linux，不套壳 Android，也不复用任何现成运行时：启动路径、内存管理、中断处理与字节码执行器均由本项目独立实现。",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "build": "2027-01-02",
-    "commit": "acaccf5",
+    "commit": "7a8fd41",
     "repository": "https://github.com/luoxiapro/kirax-os",
     "license_note": "本项目不含 Android 源码、不含 Linux 内核代码，运行 APK 依赖自研解释器而非 AOSP 运行时。"
   },
@@ -75,6 +75,19 @@
     }
   ],
   "changelog": [
+    {
+      "version": "1.0.8",
+      "date": "2027-01-02",
+      "commit": "7a8fd41",
+      "title": "资源表的 bag 条目",
+      "items": [
+        "resources.arsc 不再跳过 flags&1 的复杂条目：解析 parent 与 ResTable_map 列表，收成 Val::Bag",
+        "bag 里的每个值同样支持字符串、整数、布尔、引用、颜色五种类型",
+        "新增 zgf res 子命令，打印资源表全部条目，可用 --id 只看指定资源",
+        "夹具资源表新增第二个类型 array：array/numbers = {1, 2}，实测解析为 Bag(0, [(0x01000001,1),(0x01000002,2)])",
+        "zhuogongfang 集成测试增至 9 个（新增 arsc_bag_entry_parsed），kirax-dex 20 个"
+      ]
+    },
     {
       "version": "1.0.7",
       "date": "2027-01-02",
