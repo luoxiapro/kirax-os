@@ -554,7 +554,9 @@
     { t: "  2  (声明 Base.greet，执行 Child.greet)", c: "ok" },
     { t: "$ zgf dex app.apk", c: "p" },
     { t: "  classes.dex      3552 字节  类 4  方法 36", c: "o" },
-    { t: "  classes2.dex     3552 字节  类 4  方法 36", c: "o" },
+    { t: "  classes2.dex      360 字节  类 1  方法 2", c: "o" },
+    { t: "$ zgf run two-dex.apk -m extraProbe", c: "p" },
+    { t: "  7  (classes2.dex 里 helper*2+1)", c: "ok" },
     { t: "$ zgf inspect Studio.apk", c: "p" },
     { t: "  257909 条指令 / 0 条未实现", c: "ok" }
   ];
