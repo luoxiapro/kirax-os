@@ -213,3 +213,11 @@ fn layout_padding_and_gravity_reach_tree() {
     assert!(json.contains("\"h\":120"), "固定高度应进树: {}", json);
     assert!(json.contains("\"pad\":[20,20,20,20]"), "内边距应进树: {}", json);
 }
+
+#[test]
+fn set_text_by_resource_id() {
+    // Main.onCreate 里 setText(0x7f030001) 要走资源表，按钮文案变成 string/greeting
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let json = run::ui(dir.join("hello.apk").to_str().unwrap(), "com.zgf.demo.Main").unwrap();
+    assert!(json.contains("已从资源表取到文案"), "按钮文案应来自资源表: {}", json);
+}

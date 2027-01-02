@@ -167,6 +167,8 @@ pub struct Interp<'a> {
     pub native_log: Vec<String>,
     /// setContentView(int) 的资源解析器：resid → 布局树（由宿主提供）
     layouts: Option<alloc::boxed::Box<dyn Fn(u32) -> Option<UiNode>>>,
+    /// setText(int) 的字符串资源解析器：resid → 文案（由宿主提供）
+    res_text: Option<alloc::boxed::Box<dyn Fn(u32) -> Option<String>>>,
     /// 视图句柄 → (资源 id, 点击方法名)
     views: BTreeMap<u32, ViewMeta>,
     /// 最近一次 setContentView 的根视图（监听器里没有 Activity 引用时兜底）
@@ -187,6 +189,7 @@ impl<'a> Interp<'a> {
             pending_ex: None,
             native_log: Vec::new(),
             layouts: None,
+            res_text: None,
             views: BTreeMap::new(),
             root: 0,
         }
@@ -219,6 +222,12 @@ impl<'a> Interp<'a> {
     }
 
     /// 挂上资源布局解析器，使 setContentView(R.layout.x) 能真正 inflate 出视图树
+    /// 挂上 setText(int) 的字符串资源解析器
+    pub fn with_res_text(mut self, f: alloc::boxed::Box<dyn Fn(u32) -> Option<String>>) -> Self {
+        self.res_text = Some(f);
+        self
+    }
+
     pub fn with_layouts(mut self, f: alloc::boxed::Box<dyn Fn(u32) -> Option<UiNode>>) -> Self {
         self.layouts = Some(f);
         self
@@ -1471,6 +1480,22 @@ impl<'a> Interp<'a> {
             "Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V" => {
                 let t = self.text_of(arg(0)?)?;
                 self.set_text(this, t)?;
+                Ok(0)
+            }
+            // setText(int)：真实 APK 的文案几乎都来自资源表（R.string.x）
+            "Landroid/widget/TextView;->setText(I)V" => {
+                let id = arg(0)? as u32;
+                let text = match self.res_text.as_ref().and_then(|f| f(id)) {
+                    Some(t) => t,
+                    None => {
+                        self.native_log
+                            .push(alloc::format!("setText(0x{:08x}): 资源表里没有该字符串", id));
+                        return Ok(0);
+                    }
+                };
+                self.native_log
+                    .push(alloc::format!("setText(R.string 0x{:08x}) = {}", id, text));
+                self.set_text(this, text)?;
                 Ok(0)
             }
             "Landroid/widget/TextView;->getText()Ljava/lang/CharSequence;" => {

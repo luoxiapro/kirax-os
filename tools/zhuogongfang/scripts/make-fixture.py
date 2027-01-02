@@ -235,9 +235,11 @@ def build_dex():
     M_LOOPER = FB + 14
     M_OBJ_INIT = FB + 15
     M_SETLISTENER = FB + 16
+
     # 内部类方法 id：排在外来方法之后
     MI_INIT = FB + 17
     MI_ONCLICK = FB + 18
+    tail = [(TV, 12, s_index["setText"])]  # TextView.setText(I)V（原型 12），排在所有已有方法之后
     inner_methods = [
         (MAIN1, 8, s_index["<init>"]),        # Main$1.<init>()V
         (MAIN1, 14, s_index["onClick"]),      # Main$1.onClick(View)V
@@ -362,6 +364,9 @@ def build_dex():
         + handler
     )
 
+    # setText(I) 的 method id：排在 foreign + inner + extra 之后，前面 id 全不变
+    MT_SETTEXT_I = FB + len(foreign) + len(inner_methods) + len(extra_methods)
+
     # onCreate(Landroid/os/Bundle;)V：真实会碰到的 java.lang 组合
     #   StringBuilder sb = new StringBuilder(); sb.append("KiraX "); sb.append(String.valueOf(2027));
     #   int n = sb.toString().length();
@@ -408,6 +413,8 @@ def build_dex():
         0x0222, MAIN1,                    # new-instance v2, Main$1（A 在整字节，别写成 0x0122=v1）
         0x1070, MI_INIT, 0x0002,          # invoke-direct {v2}, <init>()V
         0x206E, M_SETLISTENER, 0x0021,    # invoke-virtual {v1, v2}, setOnClickListener
+        0x0214, 0x0001, 0x7F03,           # const v2, 0x7f030001（R.string.greeting）
+        0x206E, MT_SETTEXT_I, 0x0021,     # invoke-virtual {v1, v2}, setText(int)
         0x000E,                           # return-void
     ]
     # ins=2：this + savedInstanceState（receivers 也算入参）；registers=6 让 this 落在 v4
@@ -567,7 +574,7 @@ def build_dex():
 
     # method_ids
     method_off = w.here()
-    for cls, proto, name in (methods + foreign + inner_methods + extra_methods):
+    for cls, proto, name in (methods + foreign + inner_methods + extra_methods + tail):
         w.u16(cls)
         w.u16(proto)
         w.u32(name)
@@ -720,7 +727,9 @@ def build_dex():
     struct.pack_into("<I", header, 76, proto_off)
     struct.pack_into("<I", header, 80, 0)
     struct.pack_into("<I", header, 84, 0)
-    struct.pack_into("<I", header, 88, len(methods) + len(foreign) + len(inner_methods) + len(extra_methods))
+    struct.pack_into(
+        "<I", header, 88, len(methods) + len(foreign) + len(inner_methods) + len(extra_methods) + len(tail)
+    )
     struct.pack_into("<I", header, 92, method_off)
     struct.pack_into("<I", header, 96, 4)  # class_defs_size
     struct.pack_into("<I", header, 100, class_def_off)
@@ -961,9 +970,13 @@ def build_layout_axml():
 def build_arsc():
     """resources.arsc：一个包（0x7f）、一个 layout 条目指向 res/layout/main.xml"""
     PKG_ID = 0x7F
-    global_pool = spool_utf8(["res/layout/main.xml", "KiraX 启动页", "res/drawable-x/btn.9.png"])
+    global_pool = spool_utf8(
+        ["res/layout/main.xml", "KiraX 启动页", "res/drawable-x/btn.9.png", "已从资源表取到文案"]
+    )
     type_pool = spool_utf8(["layout", "array", "string", "drawable", "color", "style"])
-    key_pool = spool_utf8(["main", "numbers", "app_title", "btn", "accent", "Title", "btn9"])
+    key_pool = spool_utf8(
+        ["main", "numbers", "app_title", "btn", "accent", "Title", "btn9", "greeting"]
+    )
 
     # typeSpec：id=1，entryCount=1，flags[0]=0
     spec = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 1, 0, 0, 1) + struct.pack("<I", 0)
@@ -997,12 +1010,14 @@ def build_arsc():
     type_chunk2 += config + struct.pack("<I", 0) + entry2
 
     # 第三个类型 string：app_title = "KiraX 启动页"（字符串池索引 1）
-    spec3 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 3, 0, 0, 1) + struct.pack("<I", 0)
-    entries_start3 = hsize + 4
+    # 第三个类型 string：app_title = "KiraX 启动页"，greeting = "已从资源表取到文案"
+    spec3 = struct.pack("<HHIBBHI", 0x0202, 16, 24, 3, 0, 0, 2) + struct.pack("<II", 0, 0)
+    entries_start3 = hsize + 8
     entry3 = struct.pack("<HHI", 8, 0, 2) + struct.pack("<HBBI", 8, 0, 0x03, 1)
-    type_size3 = entries_start3 + len(entry3)
-    type_chunk3 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size3, 3, 0, 0, 1, entries_start3)
-    type_chunk3 += config + struct.pack("<I", 0) + entry3
+    entry3b = struct.pack("<HHI", 8, 0, 7) + struct.pack("<HBBI", 8, 0, 0x03, 3)
+    type_size3 = entries_start3 + len(entry3) + len(entry3b)
+    type_chunk3 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size3, 3, 0, 0, 2, entries_start3)
+    type_chunk3 += config + struct.pack("<II", 0, len(entry3)) + entry3 + entry3b
 
     # 第四个类型 drawable：btn -> res/drawable-x/btn.png（字符串池索引 2）
     spec4 = struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4, 4, 0, 0, 1) + struct.pack("<I", 0)
@@ -1030,6 +1045,7 @@ def build_arsc():
     type_chunk6 = struct.pack("<HHIBBHII", 0x0201, hsize, type_size6, 6, 0, 0, 1, hsize + 4)
     type_chunk6 += config + struct.pack("<I", 0) + entry6
 
+
     pkg_body = (type_pool + key_pool + spec + type_chunk + spec2 + type_chunk2
                 + spec3 + type_chunk3 + spec4 + type_chunk4 + spec5 + type_chunk5
                 + spec6 + type_chunk6)
@@ -1037,7 +1053,7 @@ def build_arsc():
     pkg_size = pkg_hsize + len(pkg_body)
     pkg = struct.pack("<HHII", 0x0200, pkg_hsize, pkg_size, PKG_ID)
     pkg += "com.zgf.demo".encode("utf-16-le").ljust(256, b"\x00")
-    pkg += struct.pack("<IIIII", 288, 6, 288 + len(type_pool), 6, 0)
+    pkg += struct.pack("<IIIII", 288, 7, 288 + len(type_pool), 7, 0)
     pkg += pkg_body
 
     body = global_pool + pkg

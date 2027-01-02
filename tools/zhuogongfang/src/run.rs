@@ -160,6 +160,7 @@ pub fn run(apk: &str, class: &str, method: &str, proto: &str, args: &[i32]) -> R
 pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
     let (zip, bytes) = open_apk(apk)?;
     let extras_bytes = extra_dex_bytes(&zip);
+    let text_res = text_resolver(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
     // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
@@ -174,7 +175,10 @@ pub fn launch(apk: &str, activity: &str) -> Result<Vec<String>, String> {
             println!("DBG idx={} {}", m.idx, m.signature());
         }
     }
-    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d)
+        .with_dexs(extra_refs)
+        .with_res_text(text_res)
+        .with_layouts(Box::new(resolver));
     match ip.launch_activity(&cls) {
         Ok(v) => Ok(v),
         Err(e) => {
@@ -220,6 +224,21 @@ pub fn dex_set(zip: &Zip) -> Result<Vec<(String, Vec<u8>)>, String> {
         out.push((n, b));
     }
     Ok(out)
+}
+
+/// 资源 id → 字符串：setText(int) 走这里，查 resources.arsc 里 string 类型的值
+pub fn text_resolver(zip: &crate::zip::Zip) -> Box<dyn Fn(u32) -> Option<String>> {
+    let table = zip
+        .read_name("resources.arsc")
+        .ok()
+        .and_then(|b| crate::arsc::parse(&b).ok());
+    Box::new(move |id: u32| match table.as_ref() {
+        Some(t) => match crate::arsc::resolve_value(t, id) {
+            Some(crate::arsc::Val::Str(v)) => Some(v),
+            _ => None,
+        },
+        None => None,
+    })
 }
 
 /// 资源 id → 布局树：查 resources.arsc，取出 res/layout/*.xml 再解析
@@ -350,6 +369,7 @@ pub fn layout_resolver(
 pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
     let (zip, bytes) = open_apk(apk)?;
     let extras_bytes = extra_dex_bytes(&zip);
+    let text_res = text_resolver(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
     // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
@@ -359,7 +379,10 @@ pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
         .collect();
     let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d)
+        .with_dexs(extra_refs)
+        .with_res_text(text_res)
+        .with_layouts(Box::new(resolver));
     ip.launch_ui_json(&cls)
         .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))
 }
@@ -368,6 +391,7 @@ pub fn ui(apk: &str, activity: &str) -> Result<String, String> {
 pub fn ui_trace(apk: &str, activity: &str) -> Result<(String, Vec<String>), String> {
     let (zip, bytes) = open_apk(apk)?;
     let extras_bytes = extra_dex_bytes(&zip);
+    let text_res = text_resolver(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
     // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
@@ -377,7 +401,10 @@ pub fn ui_trace(apk: &str, activity: &str) -> Result<(String, Vec<String>), Stri
         .collect();
     let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d)
+        .with_dexs(extra_refs)
+        .with_res_text(text_res)
+        .with_layouts(Box::new(resolver));
     let json = ip
         .launch_ui_json(&cls)
         .map_err(|e| format!("UI 构建失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
@@ -396,6 +423,7 @@ pub fn pick_autorun(apk: &str) -> Result<Option<MethodRow>, String> {
 pub fn click(apk: &str, activity: &str, id: u32) -> Result<(String, Vec<String>), String> {
     let (zip, bytes) = open_apk(apk)?;
     let extras_bytes = extra_dex_bytes(&zip);
+    let text_res = text_resolver(&zip);
     let resolver = layout_resolver(zip);
     let d = DexFile::parse(&bytes).map_err(|e| format!("DEX 解析失败: {:?}", e))?;
     // 其余 dex 一并加载：跨 dex 调用需要它们的方法表与代码
@@ -405,7 +433,10 @@ pub fn click(apk: &str, activity: &str, id: u32) -> Result<(String, Vec<String>)
         .collect();
     let extra_refs: Vec<&DexFile> = extra_dexs.iter().collect();
     let cls = norm_class(activity);
-    let mut ip = Interp::new(&d).with_dexs(extra_refs).with_layouts(Box::new(resolver));
+    let mut ip = Interp::new(&d)
+        .with_dexs(extra_refs)
+        .with_res_text(text_res)
+        .with_layouts(Box::new(resolver));
     ip.launch_activity(&cls)
         .map_err(|e| format!("启动失败: {:?}（pc={} op=0x{:02x}）", e, ip.last_pc, ip.last_op))?;
     let act = ip
